@@ -7263,19 +7263,7 @@ nn_auto_selection_metadata <- function(
 
 normalize_nn_threads <- function(n_threads) {
     if (is.null(n_threads)) {
-        n_threads <- faissr_quiet_warning(parallel::detectCores(
-            logical = FALSE
-        ))
-        n_threads <- faissr_quiet_warning(as.integer(n_threads))
-        if (
-            length(n_threads) != 1L ||
-                is.na(n_threads) ||
-                !is.finite(n_threads) ||
-                n_threads < 1L
-        ) {
-            n_threads <- 1L
-        }
-        return(as.integer(max(1L, min(64L, n_threads))))
+        n_threads <- getOption("n.cores", 1L)
     }
     n_threads <- normalize_nn_positive_integer(
         n_threads,
@@ -11575,8 +11563,9 @@ grid_self_knn <- function(
 #' @param distances Optional alias for `output`, kept for callers that prefer
 #'   `distances = "double"` or `distances = "float"` to describe the returned
 #'   distance storage type.
-#' @param n_threads Number of CPU worker threads for CPU backends. GPU backends
-#'   ignore this argument.
+#' @param n_threads CPU worker limit where the selected backend supports
+#'   CPU workers. `NULL` uses `options(n.cores = ...)`, then one worker.
+#'   Requests above 64 use 64 workers at most.
 #' @return A list with integer matrix `indices`, `distances`, and stable
 #'   metadata fields `index_base`, `distance_type`, `metric`, and
 #'   `backend_used`. Every result declares `distance_is_metric`,

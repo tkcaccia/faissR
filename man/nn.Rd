@@ -197,8 +197,9 @@ routes.
 `distances = "double"` or `distances = "float"` to describe the returned
 distance storage type.}
 
-\item{n_threads}{Number of CPU worker threads for CPU backends. GPU backends
-ignore this argument.}
+\item{n_threads}{CPU worker limit where the selected backend supports
+CPU workers. \code{NULL} uses \code{options(n.cores = ...)}, then one worker.
+Requests above 64 use 64 workers at most.}
 }
 \value{
 A list with integer matrix `indices`, `distances`, and stable

@@ -1183,6 +1183,15 @@ test_that("resolved backend labels map to stable auto-selection method and devic
   expect_equal(faissR:::nn_resolved_backend_device("cpu_auto"), "cpu")
 })
 
+test_that("NN worker limits use the call argument before the session option", {
+  old <- options(n.cores = NULL)
+  on.exit(options(old))
+  expect_identical(faissR:::normalize_nn_threads(NULL), 1L)
+  options(n.cores = 2L)
+  expect_identical(faissR:::normalize_nn_threads(NULL), 2L)
+  expect_identical(faissR:::normalize_nn_threads(1L), 1L)
+})
+
 test_that("public NN APIs require scalar backend method metric and tuning choices", {
   x <- matrix(rnorm(40), ncol = 4)
   y <- factor(rep(c("a", "b"), each = 5L))
