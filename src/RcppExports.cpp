@@ -360,6 +360,73 @@ BEGIN_RCPP
     return R_NilValue;
 END_RCPP
 }
+// file_cagra_compact_supported_cpp
+bool file_cagra_compact_supported_cpp();
+RcppExport SEXP _faissR_file_cagra_compact_supported_cpp() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(file_cagra_compact_supported_cpp());
+    return rcpp_result_gen;
+END_RCPP
+}
+// file_cagra_compact_reference_plan_cpp
+Rcpp::List file_cagra_compact_reference_plan_cpp(int n, int p, int k, int batch, int shard_cap, int threads, double host, double device, double free_device, bool bounded_rerank, bool retain_multiple_shards);
+RcppExport SEXP _faissR_file_cagra_compact_reference_plan_cpp(SEXP nSEXP, SEXP pSEXP, SEXP kSEXP, SEXP batchSEXP, SEXP shard_capSEXP, SEXP threadsSEXP, SEXP hostSEXP, SEXP deviceSEXP, SEXP free_deviceSEXP, SEXP bounded_rerankSEXP, SEXP retain_multiple_shardsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type n(nSEXP);
+    Rcpp::traits::input_parameter< int >::type p(pSEXP);
+    Rcpp::traits::input_parameter< int >::type k(kSEXP);
+    Rcpp::traits::input_parameter< int >::type batch(batchSEXP);
+    Rcpp::traits::input_parameter< int >::type shard_cap(shard_capSEXP);
+    Rcpp::traits::input_parameter< int >::type threads(threadsSEXP);
+    Rcpp::traits::input_parameter< double >::type host(hostSEXP);
+    Rcpp::traits::input_parameter< double >::type device(deviceSEXP);
+    Rcpp::traits::input_parameter< double >::type free_device(free_deviceSEXP);
+    Rcpp::traits::input_parameter< bool >::type bounded_rerank(bounded_rerankSEXP);
+    Rcpp::traits::input_parameter< bool >::type retain_multiple_shards(retain_multiple_shardsSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_cagra_compact_reference_plan_cpp(n, p, k, batch, shard_cap, threads, host, device, free_device, bounded_rerank, retain_multiple_shards));
+    return rcpp_result_gen;
+END_RCPP
+}
+// file_cagra_compact_scale_cpp
+double file_cagra_compact_scale_cpp(SEXP source_spec);
+RcppExport SEXP _faissR_file_cagra_compact_scale_cpp(SEXP source_specSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type source_spec(source_specSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_cagra_compact_scale_cpp(source_spec));
+    return rcpp_result_gen;
+END_RCPP
+}
+// file_cagra_compact_self_cpp
+Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch, int shard_rows_cap, int threads, double host_limit, double device_limit, int first, Rcpp::Function consume, int reference_first, int reference_rows, double scale, bool bounded_rerank, double group_layout_budget, Rcpp::Nullable<Rcpp::IntegerMatrix> query_windows);
+RcppExport SEXP _faissR_file_cagra_compact_self_cpp(SEXP source_specSEXP, SEXP kSEXP, SEXP batchSEXP, SEXP shard_rows_capSEXP, SEXP threadsSEXP, SEXP host_limitSEXP, SEXP device_limitSEXP, SEXP firstSEXP, SEXP consumeSEXP, SEXP reference_firstSEXP, SEXP reference_rowsSEXP, SEXP scaleSEXP, SEXP bounded_rerankSEXP, SEXP group_layout_budgetSEXP, SEXP query_windowsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type source_spec(source_specSEXP);
+    Rcpp::traits::input_parameter< int >::type k(kSEXP);
+    Rcpp::traits::input_parameter< int >::type batch(batchSEXP);
+    Rcpp::traits::input_parameter< int >::type shard_rows_cap(shard_rows_capSEXP);
+    Rcpp::traits::input_parameter< int >::type threads(threadsSEXP);
+    Rcpp::traits::input_parameter< double >::type host_limit(host_limitSEXP);
+    Rcpp::traits::input_parameter< double >::type device_limit(device_limitSEXP);
+    Rcpp::traits::input_parameter< int >::type first(firstSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Function >::type consume(consumeSEXP);
+    Rcpp::traits::input_parameter< int >::type reference_first(reference_firstSEXP);
+    Rcpp::traits::input_parameter< int >::type reference_rows(reference_rowsSEXP);
+    Rcpp::traits::input_parameter< double >::type scale(scaleSEXP);
+    Rcpp::traits::input_parameter< bool >::type bounded_rerank(bounded_rerankSEXP);
+    Rcpp::traits::input_parameter< double >::type group_layout_budget(group_layout_budgetSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::IntegerMatrix> >::type query_windows(query_windowsSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_cagra_compact_self_cpp(source_spec, k, batch, shard_rows_cap, threads, host_limit, device_limit, first, consume, reference_first, reference_rows, scale, bounded_rerank, group_layout_budget, query_windows));
+    return rcpp_result_gen;
+END_RCPP
+}
 // file_cagra_build_cpp
 Rcpp::List file_cagra_build_cpp(SEXP source_spec, int k, int batch, double memory_limit, int width, int queue, bool nn_descent, int graph_degree, int intermediate_degree);
 RcppExport SEXP _faissR_file_cagra_build_cpp(SEXP source_specSEXP, SEXP kSEXP, SEXP batchSEXP, SEXP memory_limitSEXP, SEXP widthSEXP, SEXP queueSEXP, SEXP nn_descentSEXP, SEXP graph_degreeSEXP, SEXP intermediate_degreeSEXP) {
@@ -2414,6 +2481,10 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_file_metal_cagra_build_cpp", (DL_FUNC) &_faissR_file_metal_cagra_build_cpp, 4},
     {"_faissR_file_metal_cagra_search_cpp", (DL_FUNC) &_faissR_file_metal_cagra_search_cpp, 3},
     {"_faissR_file_metal_cagra_release_cpp", (DL_FUNC) &_faissR_file_metal_cagra_release_cpp, 1},
+    {"_faissR_file_cagra_compact_supported_cpp", (DL_FUNC) &_faissR_file_cagra_compact_supported_cpp, 0},
+    {"_faissR_file_cagra_compact_reference_plan_cpp", (DL_FUNC) &_faissR_file_cagra_compact_reference_plan_cpp, 11},
+    {"_faissR_file_cagra_compact_scale_cpp", (DL_FUNC) &_faissR_file_cagra_compact_scale_cpp, 1},
+    {"_faissR_file_cagra_compact_self_cpp", (DL_FUNC) &_faissR_file_cagra_compact_self_cpp, 15},
     {"_faissR_file_cagra_build_cpp", (DL_FUNC) &_faissR_file_cagra_build_cpp, 9},
     {"_faissR_file_cagra_search_cpp", (DL_FUNC) &_faissR_file_cagra_search_cpp, 3},
     {"_faissR_file_cagra_query_cpp", (DL_FUNC) &_faissR_file_cagra_query_cpp, 4},

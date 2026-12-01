@@ -120,6 +120,67 @@ project_embedding_affine_parallel_cpp <- function(reference_data, query_data,
         max_neighbors, ridge, max_extrapolation, n_threads)
 }
 
+file_metal_cagra_build_cpp <- function(source_spec, k, memory_limit, target) {
+    .Call(`_faissR_file_metal_cagra_build_cpp`, source_spec, k, memory_limit,
+        target)
+}
+
+file_metal_cagra_search_cpp <- function(pointer, first, count) {
+    .Call(`_faissR_file_metal_cagra_search_cpp`, pointer, first, count)
+}
+
+file_metal_cagra_release_cpp <- function(pointer) {
+    invisible(.Call(`_faissR_file_metal_cagra_release_cpp`, pointer))
+}
+
+file_cagra_compact_supported_cpp <- function() {
+    .Call(`_faissR_file_cagra_compact_supported_cpp`)
+}
+
+file_cagra_compact_reference_plan_cpp <- function(n, p, k, batch, shard_cap,
+    threads, host, device, free_device, bounded_rerank = FALSE,
+    retain_multiple_shards = FALSE) {
+    .Call(`_faissR_file_cagra_compact_reference_plan_cpp`, n, p, k, batch,
+        shard_cap, threads, host, device, free_device, bounded_rerank,
+        retain_multiple_shards)
+}
+
+file_cagra_compact_scale_cpp <- function(source_spec) {
+    .Call(`_faissR_file_cagra_compact_scale_cpp`, source_spec)
+}
+
+file_cagra_compact_self_cpp <- function(source_spec, k, batch, shard_rows_cap,
+    threads, host_limit, device_limit, first, consume, reference_first = 1L,
+    reference_rows = 0L, scale = 0, bounded_rerank = FALSE,
+    group_layout_budget = 0, query_windows = NULL) {
+    .Call(`_faissR_file_cagra_compact_self_cpp`, source_spec, k, batch,
+        shard_rows_cap, threads, host_limit, device_limit, first, consume,
+        reference_first, reference_rows, scale, bounded_rerank,
+        group_layout_budget, query_windows)
+}
+
+file_cagra_build_cpp <- function(source_spec, k, batch, memory_limit, width,
+    queue, nn_descent, graph_degree = 64L, intermediate_degree = 128L) {
+    .Call(`_faissR_file_cagra_build_cpp`, source_spec, k, batch, memory_limit,
+        width, queue, nn_descent, graph_degree, intermediate_degree)
+}
+
+file_cagra_search_cpp <- function(pointer, first, count) {
+    .Call(`_faissR_file_cagra_search_cpp`, pointer, first, count)
+}
+
+file_cagra_query_cpp <- function(pointer, query_spec, first, count) {
+    .Call(`_faissR_file_cagra_query_cpp`, pointer, query_spec, first, count)
+}
+
+file_cagra_set_search_cpp <- function(pointer, width, queue) {
+    .Call(`_faissR_file_cagra_set_search_cpp`, pointer, width, queue)
+}
+
+file_cagra_release_cpp <- function(pointer) {
+    invisible(.Call(`_faissR_file_cagra_release_cpp`, pointer))
+}
+
 file_cagra_multi_build_cpp <- function(source_spec, k, batch, limit, width,
     queue, degree, intermediate, devices, merge_workers = 1L) {
     .Call(`_faissR_file_cagra_multi_build_cpp`, source_spec, k, batch, limit,
@@ -830,39 +891,4 @@ nn_metal_query_cpp <- function(data, query, k, method = "auto",
     metric = "euclidean", target_recall = 0.99) {
     .Call(`_faissR_nn_metal_query_cpp`, data, query, k, method, metric,
         target_recall)
-}
-
-file_cagra_build_cpp <- function(source_spec, k, batch, memory_limit, width,
-    queue, nn_descent, graph_degree = 64L, intermediate_degree = 128L) {
-    .Call(`_faissR_file_cagra_build_cpp`, source_spec, k, batch, memory_limit,
-        width, queue, nn_descent, graph_degree, intermediate_degree)
-}
-
-file_cagra_search_cpp <- function(pointer, first, count) {
-    .Call(`_faissR_file_cagra_search_cpp`, pointer, first, count)
-}
-
-file_cagra_query_cpp <- function(pointer, query_spec, first, count) {
-    .Call(`_faissR_file_cagra_query_cpp`, pointer, query_spec, first, count)
-}
-
-file_cagra_set_search_cpp <- function(pointer, width, queue) {
-    .Call(`_faissR_file_cagra_set_search_cpp`, pointer, width, queue)
-}
-
-file_cagra_release_cpp <- function(pointer) {
-    invisible(.Call(`_faissR_file_cagra_release_cpp`, pointer))
-}
-
-file_metal_cagra_build_cpp <- function(source_spec, k, memory_limit, target) {
-    .Call(`_faissR_file_metal_cagra_build_cpp`, source_spec, k, memory_limit,
-        target)
-}
-
-file_metal_cagra_search_cpp <- function(pointer, first, count) {
-    .Call(`_faissR_file_metal_cagra_search_cpp`, pointer, first, count)
-}
-
-file_metal_cagra_release_cpp <- function(pointer) {
-    invisible(.Call(`_faissR_file_metal_cagra_release_cpp`, pointer))
 }

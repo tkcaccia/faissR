@@ -1,5 +1,10 @@
 # faissR 0.1
 
+- Add the internal file-backed CUDA CAGRA NN-descent route. It bounds
+  reference groups using RAM and VRAM, sorts compact candidates in place,
+  and reranks on original float32 vectors. Build with
+  `FAISSR_USE_CUVS_COMPACT=1` for the required Linux CUDA/cuVS implementation.
+
 - Reference-sharded CUDA CAGRA self-search now prefers 4,096-query batches
   and overlaps CPU merging with GPU search in memory and for file-backed
   input when the available memory admits the additional buffers.

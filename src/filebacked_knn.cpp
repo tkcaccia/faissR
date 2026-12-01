@@ -19,6 +19,10 @@
 
 #include "faissr_metal_common.h"
 
+#ifdef FAISSR_HAS_CUVS_COMPACT
+#include "nn_cagra_compact.hpp"
+#endif
+
 #ifdef FAISSR_HAS_CUVS
 Rcpp::List cuvs_file_cagra_build_impl(int n, int p, int k, int batch,
     double limit, int width, int queue, bool nn_descent,
@@ -721,6 +725,210 @@ void file_metal_cagra_release_cpp(SEXP pointer) {
   Rcpp::stop("File-backed Metal CAGRA requires Apple Metal support");
 #else
   faissr_metal_file_cagra_release_impl(pointer);
+#endif
+}
+
+#ifdef FAISSR_HAS_CUVS_COMPACT
+namespace {
+
+faissr::CompactCagraProfile compact_file_profile(int k) {
+  faissr::CompactCagraProfile profile;
+  const SEXP tuning = Rf_GetOption1(Rf_install("faissR.cuvs_cagra_compact_profile"));
+  if (!Rf_isNull(tuning)) {
+    const auto count = Rf_xlength(tuning);
+    if (TYPEOF(tuning) != INTSXP || (count != 3 && count != 5)) {
+      Rcpp::stop("Compact CAGRA profile needs width, queue and build iterations, "
+                 "with optional candidate and shortlist sizes");
+    }
+    const int* values = INTEGER(tuning);
+    if (values[0] < 1 || values[0] > 8 || values[1] < 128 || values[1] > 1024 ||
+        values[1] % 32 != 0 || values[2] < 1 || values[2] > 100) {
+      Rcpp::stop("Compact CAGRA profile is outside supported limits");
+    }
+    if (count == 5 && (values[3] <= k || values[4] < values[3])) {
+      Rcpp::stop("Compact CAGRA candidate and shortlist sizes must exceed k");
+    }
+    profile = {values[0], values[1], values[2],
+      count == 5 ? values[3] : 0, count == 5 ? values[4] : 0};
+  }
+  return profile;
+}
+
+}  // namespace
+#endif
+
+// [[Rcpp::export]]
+bool file_cagra_compact_supported_cpp() {
+#ifdef FAISSR_HAS_CUVS_COMPACT
+  return true;
+#else
+  return false;
+#endif
+}
+
+// [[Rcpp::export]]
+Rcpp::List file_cagra_compact_reference_plan_cpp(int n, int p, int k, int batch,
+    int shard_cap, int threads, double host, double device, double free_device,
+    bool bounded_rerank = false, bool retain_multiple_shards = false) {
+#ifndef FAISSR_HAS_CUVS_COMPACT
+  Rcpp::stop("Compact file-backed CUDA CAGRA requires a cuVS compact build of faissR");
+#else
+  const auto plan = faissr::compact_reference_layout(n, p, k, batch, shard_cap,
+    threads, host, device, free_device, bounded_rerank, retain_multiple_shards,
+    compact_file_profile(k));
+  auto result = Rcpp::List::create(Rcpp::_["shard_rows"] = plan.shard_sizes,
+    Rcpp::_["device_bytes"] = plan.largest_shard.planned_peak_device_bytes,
+    Rcpp::_["retained_compact_bytes"] = plan.largest_shard.retained_device_bytes,
+    Rcpp::_["host_input_and_batch_bytes"] = plan.largest_shard.host_input_and_batch_bytes,
+    Rcpp::_["planned_peak_host_build_bytes"] =
+      plan.largest_shard.planned_peak_host_build_bytes,
+    Rcpp::_["search_candidates"] = plan.largest_shard.candidates,
+    Rcpp::_["rerank_shortlist"] = plan.largest_shard.shortlist);
+  if (retain_multiple_shards) {
+    result["group_layout"] = Rcpp::List::create(
+      Rcpp::_["budget_bytes"] = static_cast<double>(plan.largest_shard.layout_budget_bytes),
+      Rcpp::_["build_shard_rows_cap"] = plan.largest_shard.build_shard_rows_cap);
+    result["largest_group_build_shard_rows"] = plan.largest_shard.shard_sizes;
+  }
+  return result;
+#endif
+}
+
+// [[Rcpp::export]]
+double file_cagra_compact_scale_cpp(SEXP source_spec) {
+#ifndef FAISSR_HAS_CUVS_COMPACT
+  Rcpp::stop("Compact file-backed CUDA CAGRA requires a cuVS compact build of faissR");
+#else
+  const FileMatrix file = file_matrix(Rcpp::List(source_spec));
+  if (file.rows > static_cast<std::uint64_t>(INT_MAX)) {
+    Rcpp::stop("Invalid compact CAGRA scale input");
+  }
+  const auto modified = std::filesystem::last_write_time(file.path);
+  const auto bytes = std::filesystem::file_size(file.path);
+  const auto scale = faissr::compact_cagra_file_scale(file.path,
+    file.header + 4 * file.first * file.columns, static_cast<int>(file.rows),
+    static_cast<int>(file.columns), [] { Rcpp::checkUserInterrupt(); });
+  if (std::filesystem::last_write_time(file.path) != modified ||
+      std::filesystem::file_size(file.path) != bytes) {
+    Rcpp::stop("Compact CAGRA source changed during the scale scan");
+  }
+  return scale;
+#endif
+}
+
+// [[Rcpp::export]]
+Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
+    int shard_rows_cap, int threads, double host_limit, double device_limit,
+    int first, Rcpp::Function consume, int reference_first = 1,
+    int reference_rows = 0, double scale = 0, bool bounded_rerank = false,
+    double group_layout_budget = 0,
+    Rcpp::Nullable<Rcpp::IntegerMatrix> query_windows = R_NilValue) {
+#ifndef FAISSR_HAS_CUVS_COMPACT
+  Rcpp::stop("Compact file-backed CUDA CAGRA requires a cuVS compact build of faissR");
+#else
+  const FileMatrix file = file_matrix(Rcpp::List(source_spec));
+  if (file.rows > static_cast<std::uint64_t>(INT_MAX) || first < 1 ||
+      static_cast<std::uint64_t>(first) > file.rows ||
+      !std::isfinite(host_limit) || batch < 1 || k < 1) {
+    Rcpp::stop("Invalid compact file-backed CUDA CAGRA request");
+  }
+  const auto modified = std::filesystem::last_write_time(file.path);
+  const auto bytes = std::filesystem::file_size(file.path);
+  const bool single_reference = reference_rows != 0;
+  if (bounded_rerank && !single_reference) {
+    Rcpp::stop("Bounded reranking here requires a compact reference wave");
+  }
+  if (reference_first < 1 || reference_rows < 0 ||
+      (single_reference && (!std::isfinite(scale) || scale <= 0 ||
+        scale > std::numeric_limits<float>::max())) ||
+      (!single_reference && (reference_first != 1 || scale != 0))) {
+    Rcpp::stop("Invalid compact CAGRA reference range or quantization scale");
+  }
+  if (!std::isfinite(group_layout_budget) || group_layout_budget < 0 ||
+      group_layout_budget >= 0x1p53 || std::floor(group_layout_budget) != group_layout_budget ||
+      (!single_reference && group_layout_budget != 0)) {
+    Rcpp::stop("Invalid compact CAGRA reference group layout");
+  }
+  const faissr::CompactCagraLayout layout{group_layout_budget > 0,
+    static_cast<std::uint64_t>(group_layout_budget)};
+  const auto profile = single_reference ? compact_file_profile(k) :
+    faissr::CompactCagraProfile{};
+  std::vector<faissr::CompactQueryWindow> windows;
+  if (query_windows.isNotNull()) {
+    const Rcpp::IntegerMatrix selection(query_windows.get());
+    if (!single_reference || selection.ncol() != 2 || selection.nrow() < 1) {
+      Rcpp::stop("Compact screening requires a reference wave and query windows");
+    }
+    windows.reserve(selection.nrow());
+    for (int i = 0; i < selection.nrow(); ++i) {
+      if (selection(i, 0) < 1 || selection(i, 1) < 1)
+        Rcpp::stop("Invalid compact screening query window");
+      windows.push_back({selection(i, 0) - 1, selection(i, 1)});
+    }
+  }
+  const double callback_bytes = 12.0 * std::min<std::uint64_t>(batch, file.rows) * k;
+  const auto started = std::chrono::steady_clock::now();
+  const auto fit = faissr::compact_cagra_file_self(file.path,
+    file.header + 4 * file.first * file.columns, static_cast<int>(file.rows),
+    static_cast<int>(file.columns), k, batch, shard_rows_cap, threads,
+    host_limit - callback_bytes, device_limit, first - 1,
+    [&](int begin, int count, const std::uint32_t* ids, const float* scores) {
+      Rcpp::IntegerMatrix indices(count, k);
+      Rcpp::NumericMatrix distances(count, k);
+      for (int col = 0; col < k; ++col) {
+        for (int row = 0; row < count; ++row) {
+          indices(row, col) = static_cast<int>(ids[row * k + col]);
+          distances(row, col) = scores[row * k + col];
+        }
+      }
+      consume(begin + 1, indices, distances);
+    }, [] { Rcpp::checkUserInterrupt(); }, 0, {}, single_reference, layout, bounded_rerank,
+    {reference_first - 1, reference_rows, static_cast<float>(scale)},
+    profile, windows);
+  if (std::filesystem::last_write_time(file.path) != modified ||
+      std::filesystem::file_size(file.path) != bytes) {
+    Rcpp::stop("Compact CAGRA source changed during the fit");
+  }
+  auto result = Rcpp::List::create(
+    Rcpp::_["backend_used"] = single_reference ?
+      "cuda_cuvs_cagra_compact_reference_wave" : "cuda_cuvs_cagra_compact_int8",
+    Rcpp::_["builder"] = "nn_descent",
+    Rcpp::_["rows"] = static_cast<double>(file.rows),
+    Rcpp::_["k"] = k, Rcpp::_["first_query"] = first,
+    Rcpp::_["query_batch_rows"] = fit.plan.batch_rows, Rcpp::_["shards"] = fit.plan.shards,
+    Rcpp::_["padded_width"] = fit.plan.stride,
+    Rcpp::_["compact_payload_bytes"] = fit.plan.retained_device_bytes,
+    Rcpp::_["planned_peak_device_bytes"] = fit.plan.planned_peak_device_bytes,
+    Rcpp::_["planned_peak_host_build_bytes"] =
+      fit.plan.planned_peak_host_build_bytes + callback_bytes,
+    Rcpp::_["planned_host_input_and_batch_bytes"] =
+      fit.plan.host_input_and_batch_bytes + callback_bytes,
+    Rcpp::_["fit_seconds"] = std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - started).count(),
+    Rcpp::_["input_scan_seconds"] = fit.scan_seconds,
+    Rcpp::_["build_seconds"] = fit.build_seconds,
+    Rcpp::_["pack_seconds"] = fit.pack_seconds,
+    Rcpp::_["search_seconds"] = fit.search_seconds,
+    Rcpp::_["rerank_and_consume_seconds"] = fit.rerank_seconds);
+  if (single_reference) {
+    result["reference_first"] = reference_first;
+    result["reference_rows"] = reference_rows;
+    result["candidate_order"] = "in_place_radix";
+    result["search_candidates"] = fit.plan.candidates;
+    result["rerank_shortlist"] = fit.plan.shortlist;
+    result["search_width"] = profile.search_width;
+    result["search_queue"] = std::max(profile.search_queue, fit.plan.shortlist);
+    result["nn_descent_iterations"] = profile.nn_descent_iterations;
+    result["rerank_read_calls"] = static_cast<double>(fit.rerank_read_calls);
+    result["rerank_requested_bytes"] = static_cast<double>(fit.rerank_requested_bytes);
+    result["bounded_rerank"] = bounded_rerank;
+    result["rerank_skipped_candidates"] = static_cast<double>(fit.rerank_skipped_candidates);
+    if (layout.progressive) {
+      result["group_layout_budget_bytes"] = group_layout_budget;
+      result["group_build_shard_rows"] = fit.plan.shard_sizes;
+    }
+  }
+  return result;
 #endif
 }
 

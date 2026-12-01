@@ -663,6 +663,29 @@ if [ "$use_cuvs" != "0" ]; then
   fi
 fi
 
+cuvs_compact_rule=""
+if [ "${FAISSR_USE_CUVS_COMPACT:-0}" = "1" ]; then
+  if [ "$(uname -s)" != "Linux" ] || [ "$cuvs_objects" != "nn_cuvs_bridge.o nn_cuvs_impl.o" ]; then
+    echo "FAISSR_USE_CUVS_COMPACT=1 requires a Linux CUDA build with cuVS." >&2
+    exit 1
+  fi
+  if [ -n "$cuvs_home" ]; then
+    append_cuvs_include_dir "$cuvs_home/include/rapids"
+  fi
+  cuvs_objects="$cuvs_objects nn_cuvs_compact.o"
+  cppflags="$cppflags -DFAISSR_HAS_CUVS_COMPACT"
+  libs="$libs -lrmm"
+  cuvs_compact_rule="
+COMPACT_CUVS_HOST_OPT = \$(foreach opt,\$(filter -O%,\$(CXXFLAGS)),\
+-Xcompiler \$(opt))
+
+nn_cuvs_compact.o: nn_cuvs_compact.cpp nn_cagra_compact.hpp nn_cagra_rerank.hpp
+	\$(NVCC) \$(COMPACT_CUVS_HOST_OPT) \$(CUDA_NVCCFLAGS) \\
+	  -Xcompiler -fopenmp -DRAFT_SYSTEM_LITTLE_ENDIAN=1 $cuvs_cppflags \\
+	  -c \$< -o \$@
+"
+fi
+
 {
   echo "CXX_STD = CXX20"
   printf '%s%s\n' 'PKG_CXXFLAGS = -pthread $(SHLIB_OPENMP_CXXFLAGS)' "$extra_cxxflags"
@@ -682,6 +705,7 @@ fi
   if [ "$cuda_objects" != "nn_cuda_stub.o" ]; then
     echo "NVCC = $nvcc"
     printf "%s" "$cuda_rule"
+    printf "%s" "$cuvs_compact_rule"
   fi
     echo "OBJECTS = RcppExports.o embedding_utils.o nn.o nn_auto_select.o nn_fortran.o filebacked_knn.o knn_graph_reorder.o nn_shard_merge.o nn_layout_radii.o faissr_console.o $faiss_objects $cuvs_objects nn_cuda_bridge.o $cuda_objects nn_metal_bridge.o $metal_objects"
 } > src/Makevars

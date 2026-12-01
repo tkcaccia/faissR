@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -31,27 +30,26 @@ void check_file_size(const std::string& path, std::uint64_t expected,
   }
 }
 
-std::vector<Neighbor> merge_row(const std::uint32_t* old_ids,
-                                const float* old_distances,
+int merge_row(std::uint32_t* ids, float* values,
                                 const Rcpp::IntegerMatrix& indices,
                                 const Rcpp::NumericMatrix& distances,
                                 int row, std::uint64_t query,
                                 std::uint64_t shard_first,
                                 std::uint64_t shard_rows,
                                 int n_vertices, int k,
-                                bool exclude_self) {
-  std::vector<Neighbor> candidates;
-  candidates.reserve(static_cast<std::size_t>(k) + indices.ncol());
-  for (int rank = 0; rank < k; ++rank) {
-    const auto id = old_ids[rank];
+                                bool exclude_self, int retained_k,
+                                std::vector<Neighbor>& candidates,
+                                std::vector<std::uint32_t>& seen) {
+  candidates.clear();
+  for (int rank = 0; rank < retained_k; ++rank) {
+    const auto id = ids[rank];
     if (id == 0) continue;
     if (id > static_cast<std::uint32_t>(n_vertices) ||
         (exclude_self && id == query) ||
-        !std::isfinite(old_distances[rank]) ||
-        old_distances[rank] < 0.0f) {
+        !std::isfinite(values[rank]) || values[rank] < 0.0f) {
       Rcpp::stop("Sharded KNN partial row is invalid.");
     }
-    candidates.emplace_back(old_distances[rank], id);
+    candidates.emplace_back(values[rank], id);
   }
   for (int rank = 0; rank < indices.ncol(); ++rank) {
     const int local = indices(row, rank);
@@ -70,16 +68,22 @@ std::vector<Neighbor> merge_row(const std::uint32_t* old_ids,
     }
   }
   std::sort(candidates.begin(), candidates.end());
-  std::vector<Neighbor> selected;
-  selected.reserve(k);
-  std::unordered_set<std::uint32_t> seen;
-  seen.reserve(candidates.size());
-  for (const auto& candidate : candidates) {
-    if (seen.insert(candidate.second).second) {
-      selected.push_back(candidate);
-    }
-    if (static_cast<int>(selected.size()) == k) break;
+  std::fill(seen.begin(), seen.end(), 0);
+  const auto mask = seen.size() - 1;
+  int selected = 0;
+  for (const auto& [distance, id] : candidates) {
+    // Only the selected IDs enter this table. It stays at most half full.
+    auto cell = ((id * 11400714819323198485ULL) >> 32) & mask;
+    while (seen[cell] && seen[cell] != id) cell = (cell + 1) & mask;
+    if (seen[cell]) continue;
+    seen[cell] = id;
+    ids[selected] = id;
+    values[selected] = distance;
+    if (++selected == k) break;
   }
+  std::fill(ids + selected, ids + k, 0);
+  std::fill(values + selected, values + k,
+            std::numeric_limits<float>::infinity());
   return selected;
 }
 
@@ -132,17 +136,21 @@ void faissR_merge_knn_shard_impl(std::string indices_path,
   std::vector<std::uint32_t> old_ids(
     static_cast<std::size_t>(block_rows) * k);
   std::vector<float> old_distances(old_ids.size());
+  const int retained_k = first_shard ? 0 : k;
+  std::vector<Neighbor> candidates;
+  candidates.reserve(static_cast<std::size_t>(retained_k) + indices.ncol());
+  std::uint64_t seen_size = 1;
+  while (seen_size < 2ULL * k) seen_size *= 2;
+  if (seen_size > std::numeric_limits<std::size_t>::max()) {
+    Rcpp::stop("Sharded KNN deduplication exceeds the address space.");
+  }
+  std::vector<std::uint32_t> seen(static_cast<std::size_t>(seen_size));
   for (int block = 0; block < indices.nrow(); block += block_rows) {
     const int rows = std::min(block_rows, indices.nrow() - block);
     const auto bytes = static_cast<std::streamsize>(rows) * k * 4;
     const auto offset = static_cast<std::streamoff>(
       (start + static_cast<std::uint64_t>(block)) * k * 4);
-    if (first_shard) {
-      std::fill_n(old_ids.begin(), static_cast<std::size_t>(rows) * k, 0);
-      std::fill_n(old_distances.begin(),
-                static_cast<std::size_t>(rows) * k,
-                std::numeric_limits<float>::infinity());
-    } else {
+    if (!first_shard) {
       ids.seekg(offset);
       values.seekg(offset);
       ids.read(reinterpret_cast<char*>(old_ids.data()), bytes);
@@ -156,19 +164,13 @@ void faissR_merge_knn_shard_impl(std::string indices_path,
         old_distances.data() + position, indices, distances, row,
         start + row + 1, static_cast<std::uint64_t>(shard_first),
         static_cast<std::uint64_t>(shard_rows),
-        static_cast<int>(n_vertices), k, exclude_self);
+        static_cast<int>(n_vertices), k, exclude_self, retained_k,
+        candidates, seen);
       if (exclude_self &&
           shard_first + shard_rows - 1 == n_vertices &&
           n_queries == n_vertices &&
-          static_cast<int>(selected.size()) != k) {
+          selected != k) {
         Rcpp::stop("Full KNN row has too few distinct non-self neighbors.");
-      }
-      std::fill_n(old_ids.begin() + position, k, 0);
-      std::fill_n(old_distances.begin() + position, k,
-                  std::numeric_limits<float>::infinity());
-      for (std::size_t rank = 0; rank < selected.size(); ++rank) {
-        old_ids[position + rank] = selected[rank].second;
-        old_distances[position + rank] = selected[rank].first;
       }
     }
     ids.seekp(offset);
