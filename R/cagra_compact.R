@@ -30,21 +30,7 @@ cagra_plan_compact_reference_waves <- function(source, k, profile, host_limit,
 }
 
 compact_cagra_auto_profile <- function(n, p, k, target) {
-    target <- normalize_hnsw_target_recall(target)
-    # Conservative starting point outside the calibrated shape range.
-    if (n > 20000000 || p > 128L || k > 64L)
-        return(c(4L, 512L, 20L))
-    if (target == 0.99 && n > 1000000L)
-        return(c(3L, 256L, 16L))
-    search <- if (target == 0.90) c(1L, 128L, 10L, 1.5) else if (
-        target == 0.95) c(2L, 160L, 12L, 1.6) else
-        c(2L, 192L, if (n <= 250000L && p <= 32L) 10L else 14L, 2)
-    max_candidates <- max(128L, 2L * k + 1L)
-    candidates <- min(max_candidates, max(k + 1L,
-        as.integer(search[[4L]] * k + 4L)))
-    shortlist <- min(max(192L, max_candidates + k), candidates + k + 2L)
-    queue <- max(search[[2L]], 32L * ceiling(shortlist / 32L))
-    as.integer(c(search[[1L]], queue, search[[3L]], candidates, shortlist))
+    unname(knn_shape_parameters(c(n, p), k, "cagra", target))
 }
 
 compact_cagra_raw_batch <- function(n, columns, k, profile,

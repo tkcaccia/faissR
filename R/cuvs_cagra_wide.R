@@ -214,10 +214,28 @@ cuvs_cagra_wide_file <- function(source, k, batch, memory_limit,
 metal_cagra_file <- function(source, k, batch, memory_limit,
                              target_recall, width4) {
     stopifnot(batch == 1024L, !isTRUE(width4))
+    default_search <- NULL
+    if (identical(getOption("faissR.metal_cagra_nn_descent"), TRUE) &&
+        is.null(getOption("faissR.metal_cagra_search_profile")) &&
+        source$nrow <= 1000000L && source$ncol >= 64L &&
+        source$ncol <= 128L && k <= 32L) {
+        profile <- knn_shape_parameters(c(source$nrow, source$ncol), k,
+            "cagra", target_recall, backend = "metal")
+        default_search <- profile$search
+        previous <- options(faissR.metal_cagra_nn_descent = profile$build,
+            faissR.metal_cagra_search_profile = default_search)
+        on.exit(options(previous))
+    }
     index <- file_metal_cagra_build_cpp(source, k, memory_limit, target_recall)
     pointer <- index$pointer
-    index$search_batch <- function(first, count)
+    index$search_batch <- function(first, count) {
+        if (!is.null(default_search) &&
+            is.null(getOption("faissR.metal_cagra_search_profile"))) {
+            previous <- options(faissR.metal_cagra_search_profile = default_search)
+            on.exit(options(previous))
+        }
         file_metal_cagra_search_cpp(pointer, first, count)
+    }
     index$release <- function() file_metal_cagra_release_cpp(pointer)
     index
 }
