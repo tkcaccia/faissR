@@ -215,10 +215,13 @@ metal_cagra_file <- function(source, k, batch, memory_limit,
                              target_recall, width4) {
     stopifnot(batch == 1024L, !isTRUE(width4))
     default_search <- NULL
+    small_shape <- source$nrow <= 1000000L && source$ncol >= 64L &&
+        source$ncol <= 128L && k <= 32L
+    large_shape <- source$nrow > 20000000L &&
+        metal_cagra_balanced_shape(source$nrow, source$ncol, k, target_recall)
     if (identical(getOption("faissR.metal_cagra_nn_descent"), TRUE) &&
         is.null(getOption("faissR.metal_cagra_search_profile")) &&
-        source$nrow <= 1000000L && source$ncol >= 64L &&
-        source$ncol <= 128L && k <= 32L) {
+        (small_shape || large_shape)) {
         profile <- knn_shape_parameters(c(source$nrow, source$ncol), k,
             "cagra", target_recall, backend = "metal")
         default_search <- profile$search

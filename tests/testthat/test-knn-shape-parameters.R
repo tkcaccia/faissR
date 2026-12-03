@@ -45,9 +45,31 @@ test_that("Metal file CAGRA scopes automatic parameters to native calls", {
     expect_identical(search_options, c(192L, 32L))
     expect_identical(getOption("faissR.metal_cagra_nn_descent"), TRUE)
     expect_null(getOption("faissR.metal_cagra_search_profile"))
+    shape$nrow <- 100000000L
+    index <- metal_cagra_file(shape, 30L, 1024L, 160 * 2^30, .99, FALSE)
+    index$search_batch(1L, 30L)
+    expect_identical(build_options, c(8L, 16L, 24L))
+    expect_identical(search_options, c(512L, 84L))
+    expect_identical(getOption("faissR.metal_cagra_nn_descent"), TRUE)
+    expect_null(getOption("faissR.metal_cagra_search_profile"))
     options(faissR.metal_cagra_search_profile = c(256L, 48L))
     explicit <- metal_cagra_file(shape, 30L, 1024L, 4 * 2^30, .99, FALSE)
     explicit$search_batch(1L, 30L)
     expect_identical(build_options, TRUE)
     expect_identical(search_options, c(256L, 48L))
+})
+
+test_that("Metal CAGRA adds bounded search effort for large strict-recall shapes", {
+    estimate <- function(n, recall = .99, p = 96L, k = 30L)
+        knn_shape_parameters(c(n, p), k, "cagra", recall, backend = "metal")
+    expect_identical(estimate(20000000L),
+        list(build = c(8L, 16L, 20L), search = c(384L, 60L)))
+    expect_identical(estimate(50000000L),
+        list(build = c(8L, 16L, 22L), search = c(448L, 74L)))
+    expect_identical(estimate(100000000L),
+        list(build = c(8L, 16L, 24L), search = c(512L, 84L)))
+    expect_identical(estimate(1000000000L), estimate(100000000L))
+    expect_identical(estimate(100000000L, .90), estimate(20000000L, .90))
+    expect_identical(estimate(100000000L, .95), estimate(20000000L, .95))
+    expect_identical(estimate(100000000L, p = 256L)$search, c(512L, 48L))
 })

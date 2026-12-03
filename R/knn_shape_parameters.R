@@ -80,12 +80,24 @@ compact_cagra_shape_parameters <- function(n, p, k, target) {
     as.integer(c(width, queue, rounds, candidates, shortlist))
 }
 
+metal_cagra_balanced_shape <- function(n, p, k, target) {
+    n >= 5000000L && !is.na(p) && p <= 128L && k < 48L && target == .99
+}
+
 metal_cagra_shape_parameters <- function(n, p, k, target) {
     tier <- match(target, c(.90, .95, .99))
     build <- list(c(4L, 8L, 6L), c(4L, 12L, 10L), c(8L, 16L, 20L))[[tier]]
-    balanced <- n >= 5000000L && !is.na(p) && p <= 128L && k < 48L && target == .99
+    balanced <- metal_cagra_balanced_shape(n, p, k, target)
     queue <- c(128L, 256L, if (balanced) 384L else 512L)[[tier]]
     steps <- if (target == .90) 36L else if (balanced) 60L else 48L
+    if (balanced && n > 20000000L) {
+        # The 20-round, 384/60 profile missed the 0.99 target at 100M rows.
+        # Grow effort above the 20M anchor within the native kernel limits.
+        growth <- min(1, log(n / 2e7) / log(5))
+        build[[3L]] <- 20L + as.integer(round(4 * growth))
+        queue <- 384L + 32L * as.integer(round(4 * growth))
+        steps <- 60L + as.integer(round(24 * growth))
+    }
     if (!is.na(p) && p >= 64L && p <= 128L && k <= 32L) {
         if (n <= 100000L) {
             queue <- 32L
