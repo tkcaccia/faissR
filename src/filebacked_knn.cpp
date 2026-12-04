@@ -866,10 +866,26 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
       windows.push_back({selection(i, 0) - 1, selection(i, 1)});
     }
   }
-  const double callback_bytes = 12.0 * std::min<std::uint64_t>(batch, file.rows) * k;
+  Rcpp::IntegerVector row_view;
+  const auto raw_view = Rf_GetOption1(
+    Rf_install("faissR.cuvs_cagra_compact_row_view"));
+  int call_rows = static_cast<int>(file.rows);
+  if (!Rf_isNull(raw_view)) {
+    if (!single_reference || TYPEOF(raw_view) != INTSXP ||
+        XLENGTH(raw_view) < reference_rows ||
+        XLENGTH(raw_view) > static_cast<R_xlen_t>(file.rows)) {
+      Rcpp::stop("Invalid compact CAGRA source row view.");
+    }
+    row_view = Rcpp::IntegerVector(raw_view);
+    call_rows = static_cast<int>(row_view.size());
+    if (std::any_of(row_view.begin(), row_view.end(), [&](int row) {
+        return row < 1 || static_cast<std::uint64_t>(row) > file.rows;
+    })) Rcpp::stop("Compact CAGRA source row view exceeds input.");
+  }
+  const double callback_bytes = 12.0 * std::min(batch, call_rows) * k;
   const auto started = std::chrono::steady_clock::now();
   const auto fit = faissr::compact_cagra_file_self(file.path,
-    file.header + 4 * file.first * file.columns, static_cast<int>(file.rows),
+    file.header + 4 * file.first * file.columns, call_rows,
     static_cast<int>(file.columns), k, batch, shard_rows_cap, threads,
     host_limit - callback_bytes, device_limit, first - 1,
     [&](int begin, int count, const std::uint32_t* ids, const float* scores) {
@@ -883,7 +899,10 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
       }
       consume(begin + 1, indices, distances);
     }, [] { Rcpp::checkUserInterrupt(); }, 0, {}, single_reference, layout, bounded_rerank,
-    {reference_first - 1, reference_rows, static_cast<float>(scale)},
+    {reference_first - 1, reference_rows, static_cast<float>(scale),
+      Rf_asLogical(Rf_GetOption1(
+        Rf_install("faissR.cuvs_cagra_compact_reference_cache"))) == TRUE,
+      row_view.size() ? INTEGER(row_view) : nullptr, static_cast<int>(file.rows)},
     profile, windows);
   if (std::filesystem::last_write_time(file.path) != modified ||
       std::filesystem::file_size(file.path) != bytes) {
@@ -893,7 +912,7 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
     Rcpp::_["backend_used"] = single_reference ?
       "cuda_cuvs_cagra_compact_reference_wave" : "cuda_cuvs_cagra_compact_int8",
     Rcpp::_["builder"] = "nn_descent",
-    Rcpp::_["rows"] = static_cast<double>(file.rows),
+    Rcpp::_["rows"] = call_rows,
     Rcpp::_["k"] = k, Rcpp::_["first_query"] = first,
     Rcpp::_["query_batch_rows"] = fit.plan.batch_rows, Rcpp::_["shards"] = fit.plan.shards,
     Rcpp::_["padded_width"] = fit.plan.stride,
@@ -922,6 +941,10 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
     result["rerank_read_calls"] = static_cast<double>(fit.rerank_read_calls);
     result["rerank_requested_bytes"] = static_cast<double>(fit.rerank_requested_bytes);
     result["bounded_rerank"] = bounded_rerank;
+    result["cached_reference_bytes"] =
+      static_cast<double>(fit.cached_reference_bytes);
+    result["cache_stage_seconds"] = fit.cache_stage_seconds;
+    result["file_row_view"] = row_view.size() > 0;
     result["rerank_skipped_candidates"] = static_cast<double>(fit.rerank_skipped_candidates);
     if (layout.progressive) {
       result["group_layout_budget_bytes"] = group_layout_budget;
@@ -2427,4 +2450,46 @@ extern "C" SEXP faissR_knn_rows_read_v1(SEXP arguments) {
   BEGIN_RCPP
   return knn_rows_read_impl(Rcpp::List(arguments));
   END_RCPP
+}
+
+namespace {
+#include "nn_cagra_spatial_io.hpp"
+}
+
+// [[Rcpp::export]]
+SEXP file_cagra_spatial_io_cpp(Rcpp::List args) {
+  const std::string action = args["action"];
+  if (action == "space") {
+    const auto path = Rcpp::as<std::string>(args["path"]);
+    return Rcpp::wrap(static_cast<double>(std::filesystem::space(path).available));
+  }
+  if (action == "sample") {
+    return cagra_spatial_sample(args["source"], Rcpp::as<int>(args["samples"]));
+  }
+  if (action == "pack") {
+    return cagra_spatial_pack(args["source"], args["centers"],
+      Rcpp::as<std::string>(args["prefix"]), Rcpp::as<int>(args["batch"]),
+      Rcpp::as<int>(args["workers"]), Rcpp::as<int>(args["capacity"]),
+      Rcpp::as<int>(args["minimum"]), Rcpp::as<int>(args["maximum"]),
+      Rcpp::as<double>(args["margin"]),
+      Rcpp::as<bool>(args["store_vectors"]));
+  }
+  if (action == "gather") {
+    cagra_spatial_gather(args["source"], Rcpp::as<std::string>(args["path"]),
+      args["members"], Rcpp::as<bool>(args["append"]));
+    return R_NilValue;
+  }
+  if (action == "emit") {
+    cagra_spatial_emit(Rcpp::as<std::string>(args["path"]), args["members"],
+      args["queries"], Rcpp::as<int>(args["first"]), args["indices"],
+      args["distances"]);
+    return R_NilValue;
+  }
+  if (action == "merge") {
+    cagra_spatial_merge(args["paths"], Rcpp::as<std::string>(args["indices"]),
+      Rcpp::as<std::string>(args["distances"]), Rcpp::as<int>(args["rows"]),
+      Rcpp::as<int>(args["k"]));
+    return R_NilValue;
+  }
+  Rcpp::stop("Invalid internal spatial CAGRA I/O operation.");
 }

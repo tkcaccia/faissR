@@ -1,5 +1,11 @@
 # faissR 0.1
 
+- Add an internal file-backed CUDA CAGRA routing method. It
+  indexes each reference once, searches nearby partitions, and
+  merges candidate runs on disk. The active reference can be cached
+  for exact float32 reranking within the host budget. The ordinary
+  file-backed selector keeps its existing defaults.
+
 - Add an internal Metal CAGRA NN-descent builder that refines
   overlapping tiles to convergence, merges the candidates in their
   original float32 geometry, and checks the unified-memory budget.

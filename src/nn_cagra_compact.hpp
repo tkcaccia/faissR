@@ -260,6 +260,8 @@ struct CompactCagraStats {
   double scan_seconds, build_seconds, pack_seconds, search_seconds, rerank_seconds;
   std::uint64_t rerank_read_calls, rerank_requested_bytes;
   std::uint64_t rerank_skipped_candidates;
+  std::uint64_t cached_reference_bytes = 0;
+  double cache_stage_seconds = 0;
 };
 
 using CompactCagraSink = std::function<void(int, int, const std::uint32_t*, const float*)>;
@@ -268,6 +270,9 @@ struct CompactReferenceWave {
   int first = 0;
   int rows = 0;
   float scale = 0;
+  bool cache_reference = false;
+  const int* source_row_ids = nullptr;
+  int physical_rows = 0;
 };
 
 

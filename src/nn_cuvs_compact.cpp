@@ -56,8 +56,8 @@ template<class T> Device<T> allocate(std::size_t count) {
 class FloatRows {
  public:
   FloatRows(const std::string& path, std::uint64_t offset, int rows, int columns,
-            bool map_input)
-      : columns_(columns), offset_(offset) {
+            bool map_input, const int* row_ids = nullptr)
+      : columns_(columns), offset_(offset), row_ids_(row_ids) {
     const auto page = ::sysconf(_SC_PAGE_SIZE);
     const std::uint64_t bytes = 4ULL * rows * columns;
     if (offset % 4 != 0 || page <= 0 || offset >
@@ -100,12 +100,39 @@ class FloatRows {
   }
   void avoid_readahead() const { ::posix_fadvise(fd_, 0, 0, POSIX_FADV_RANDOM); }
   bool read_rows(int first, int count, float* buffer) const {
-    return compact_read_file_rows(fd_, offset_, columns_, first, count, buffer);
+    if (!row_ids_)
+      return compact_read_file_rows(fd_, offset_, columns_, first, count, buffer);
+    constexpr int max_window_bytes = 256 * 1024;
+    const int window_rows = std::max(1, max_window_bytes / (4 * columns_));
+    thread_local std::vector<float> window;
+    for (int done = 0; done < count;) {
+      const int begin = row_ids_[first + done];
+      int end = done + 1;
+      while (end < count && row_ids_[first + end] > row_ids_[first + end - 1] &&
+          row_ids_[first + end] - begin < window_rows) ++end;
+      const int span = row_ids_[first + end - 1] - begin + 1;
+      if (span == end - done) {
+        if (!compact_read_file_rows(fd_, offset_, columns_, begin - 1, span,
+            buffer + std::size_t(done) * columns_)) return false;
+      } else {
+        window.resize(std::size_t(span) * columns_);
+        if (!compact_read_file_rows(fd_, offset_, columns_, begin - 1, span,
+            window.data())) return false;
+        for (int dst = done; dst < end; ++dst) {
+          const int src = row_ids_[first + dst] - begin;
+          std::copy_n(window.data() + std::size_t(src) * columns_, columns_,
+                      buffer + std::size_t(dst) * columns_);
+        }
+      }
+      done = end;
+    }
+    return true;
   }
 
  private:
   const int columns_;
   const std::uint64_t offset_;
+  const int* row_ids_;
   std::uint64_t page_bytes_ = 0;
   int fd_ = -1;
   void* data_ = MAP_FAILED;
@@ -352,7 +379,8 @@ class CompactSearch {
   CompactReadStats rerank(const FloatRows& source, int first, int count,
                           const CompactCagraSink& sink, float scale,
                           const std::vector<std::uint16_t>& residuals, std::uint64_t& skipped,
-                          std::uint32_t reference_first) {
+                          std::uint32_t reference_first,
+                          const float* cached_reference) {
     int invalid = 0;
     const int shortlist = plan_.shortlist;
     CompactReadStats io{0, 0, true};
@@ -365,7 +393,7 @@ class CompactSearch {
         io = compact_bounded_scores(read, query_stage_.data(), count, columns_, k_,
           shortlist, threads_, scale, best_, lower_squared_, residuals, read_slot_, io_order_,
           ordered_scores_, input_windows_, skipped, reference_first,
-          source.read_layout());
+          source.read_layout(), cached_reference);
       } else {
         io = compact_ordered_scores(read, query_stage_.data(), count, columns_, shortlist,
           threads_, best_, io_order_, ordered_scores_, input_windows_, nullptr,
@@ -485,7 +513,9 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
   if (plan_ready) plan_ready(plan);
   CompactCagraStats stats{plan, 0, 0, 0, 0, 0, 0, 0, 0};
   const auto scan = Clock::now();
-  FloatRows source(path, offset, rows, columns, !ordered_rerank);
+  const int physical = wave.source_row_ids ? wave.physical_rows : rows;
+  FloatRows source(path, offset, physical, columns, !ordered_rerank,
+    wave.source_row_ids);
   const int tile_rows = ordered_rerank ?
     compact_input_tile_rows(reference_rows, columns) : 65536;
   float scale = wave.scale;
@@ -560,10 +590,31 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     shard_start += count;
     stats.pack_seconds += elapsed(pack);
   }
+  std::vector<float> reference_cache;
+  const auto cache_items = std::size_t(reference_rows) * columns;
+  const auto cache_bytes = cache_items * sizeof(float);
+  if (bounded_rerank && wave.cache_reference &&
+      cache_bytes <= 0.7 * host_limit &&
+      cache_bytes + plan.host_input_and_batch_bytes + 256 * compact_mib <=
+        host_limit) {
+    const auto started = Clock::now();
+    reference_cache.resize(cache_items);
+    for (int done = 0; done < reference_rows;) {
+      interrupt();
+      const int count = std::min(tile_rows, reference_rows - done);
+      if (!source.read_rows(reference_first + done, count,
+          reference_cache.data() + std::size_t(done) * columns)) {
+        throw std::runtime_error("Cannot load compact CAGRA reference cache");
+      }
+      done += count;
+    }
+    stats.cached_reference_bytes = cache_bytes;
+    stats.cache_stage_seconds = elapsed(started);
+  }
   CompactSearch worker(plan, columns, k, threads, ordered_rerank, bounded_rerank, profile);
   worker.bind_shards(shards);
   source.advise(ordered_rerank ? MADV_DONTNEED : MADV_RANDOM);
-  if (ordered_rerank) source.avoid_readahead();
+  if (ordered_rerank && !wave.source_row_ids) source.avoid_readahead();
   const auto search_window = [&](int begin, int end) {
     for (int first = begin; first < end;) {
       interrupt();
@@ -574,7 +625,8 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
       stats.search_seconds += elapsed(search);
       const auto rerank = Clock::now();
       const auto io = worker.rerank(source, first, count, sink, scale, residuals,
-        stats.rerank_skipped_candidates, reference_first);
+        stats.rerank_skipped_candidates, reference_first,
+        reference_cache.empty() ? nullptr : reference_cache.data());
       stats.rerank_read_calls += io.calls;
       stats.rerank_requested_bytes += io.bytes;
       stats.rerank_seconds += elapsed(rerank);

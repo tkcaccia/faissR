@@ -196,6 +196,10 @@ file_cagra_multi_release_cpp <- function(pointer) {
     invisible(.Call(`_faissR_file_cagra_multi_release_cpp`, pointer))
 }
 
+file_cagra_spatial_io_cpp <- function(args) {
+    .Call(`_faissR_file_cagra_spatial_io_cpp`, args)
+}
+
 inner_product_scores_float32_cpp <- function(data, points, indices, cores) {
     .Call(`_faissR_inner_product_scores_float32_cpp`, data, points, indices,
         cores)

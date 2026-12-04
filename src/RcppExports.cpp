@@ -540,6 +540,17 @@ BEGIN_RCPP
     return R_NilValue;
 END_RCPP
 }
+// file_cagra_spatial_io_cpp
+SEXP file_cagra_spatial_io_cpp(Rcpp::List args);
+RcppExport SEXP _faissR_file_cagra_spatial_io_cpp(SEXP argsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type args(argsSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_cagra_spatial_io_cpp(args));
+    return rcpp_result_gen;
+END_RCPP
+}
 // inner_product_scores_float32_cpp
 NumericMatrix inner_product_scores_float32_cpp(SEXP data, SEXP points, IntegerMatrix indices, int cores);
 RcppExport SEXP _faissR_inner_product_scores_float32_cpp(SEXP dataSEXP, SEXP pointsSEXP, SEXP indicesSEXP, SEXP coresSEXP) {
@@ -2493,6 +2504,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_file_cagra_multi_build_cpp", (DL_FUNC) &_faissR_file_cagra_multi_build_cpp, 10},
     {"_faissR_file_cagra_multi_search_cpp", (DL_FUNC) &_faissR_file_cagra_multi_search_cpp, 4},
     {"_faissR_file_cagra_multi_release_cpp", (DL_FUNC) &_faissR_file_cagra_multi_release_cpp, 1},
+    {"_faissR_file_cagra_spatial_io_cpp", (DL_FUNC) &_faissR_file_cagra_spatial_io_cpp, 1},
     {"_faissR_inner_product_scores_float32_cpp", (DL_FUNC) &_faissR_inner_product_scores_float32_cpp, 4},
     {"_faissR_nn_cpp", (DL_FUNC) &_faissR_nn_cpp, 10},
     {"_faissR_nndescent_candidate_matrix_cpp", (DL_FUNC) &_faissR_nndescent_candidate_matrix_cpp, 3},
