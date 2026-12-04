@@ -1,5 +1,9 @@
 # faissR 0.1
 
+- Add smaller Metal SIMD teams for NN-descent refinement. The internal
+  `faissR.metal_cagra_distance_team` option selects teams of 4, 8, 16,
+  or 32 lanes. Native results record the selected width.
+
 - Add the internal file-backed CUDA CAGRA NN-descent route. It bounds
   reference groups using RAM and VRAM, sorts compact candidates in place,
   and reranks on original float32 vectors. Build with

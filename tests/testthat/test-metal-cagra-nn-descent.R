@@ -2,7 +2,8 @@ test_that("Metal NN-descent builds the same CAGRA graph from both sources", {
     skip_if_not(faissR:::nn_metal_available_cpp(), "Metal is required")
     previous <- options(faissR.metal_cagra_nn_descent = c(2L, 8L, 4L),
         faissR.metal_cagra_search_profile = NULL,
-        faissR.metal_cagra_partition_seed = FALSE)
+        faissR.metal_cagra_partition_seed = FALSE,
+        faissR.metal_cagra_distance_team = 32L)
     on.exit(options(previous), add = TRUE)
 
     set.seed(91L)
@@ -49,6 +50,22 @@ test_that("Metal NN-descent builds the same CAGRA graph from both sources", {
     recall <- function(indices) mean(vapply(seq_len(n), function(i)
         mean(indices[i, ] %in% exact[[i]]), numeric(1L)))
     expect_gte(recall(resident$indices), 0.99)
+
+    options(faissR.metal_cagra_distance_team = 8L)
+    team_resident <- faissR:::nn_metal_cpp(x, k, "cagra")
+    team_file <- faissR:::file_metal_cagra_build_cpp(source, k, budget, 0.99)
+    team_result <- tryCatch(
+        faissR:::file_metal_cagra_search_cpp(team_file$pointer, 1L, n),
+        finally = faissR:::file_metal_cagra_release_cpp(team_file$pointer))
+    expect_equal(team_file$params$nn_descent_distance_team, 8L)
+    expect_equal(team_file$device_bytes_estimate, file$device_bytes_estimate)
+    expect_identical(team_resident$indices, team_result$indices)
+    expect_equal(team_resident$distances, team_result$distances,
+        tolerance = 1e-6)
+    expect_gte(recall(team_resident$indices), 0.99)
+    options(faissR.metal_cagra_distance_team = 7L)
+    expect_error(faissR:::nn_metal_cpp(x, k, "cagra"), "distance team")
+    options(faissR.metal_cagra_distance_team = 32L)
 
     options(faissR.metal_cagra_search_profile = c(512L, 52L))
     wider_batch <- faissR:::file_metal_cagra_search_cpp(file$pointer, 1L, n)

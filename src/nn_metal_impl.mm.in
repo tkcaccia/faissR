@@ -1117,6 +1117,44 @@ inline void nnd_choose_pivots(device const uint* prior,
   }
 }
 
+constant uint nnd_team_width [[function_constant(0)]];
+
+inline uint nnd_candidate(uint i, uint retained, uint block_first,
+    device const uint* prior, device const uint* previous,
+    device const uint* seed_order, threadgroup const uint* pivots,
+    constant NndParams& params, bool seed) {
+  if (i < retained) return previous[i] & NND_ID;
+  if (seed) {
+    const uint pos = (block_first + i - retained) % params.n;
+    return params.partition_ranked != 0 ? seed_order[pos] :
+      uint((size_t(pos) * params.multiplier + params.shift) % params.n);
+  }
+  const uint entry = i - retained;
+  const uint pivot = pivots[entry / (params.degree + 1u)];
+  const uint rank = entry % (params.degree + 1u);
+  if (pivot >= params.n) return params.n;
+  return rank == params.degree ? pivot :
+    prior[flat_offset(pivot, params.degree) + rank] & NND_ID;
+}
+
+// Each team scores a different candidate. A SIMD group still owns one
+// shortlist, so only its first lane writes that heap.
+inline float nnd_team_distance(device const float* point,
+    threadgroup const float* query, uint p, uint member, bool valid) {
+  float partial = 0.0f;
+  if (valid) {
+    for (uint d = member; d < p; d += nnd_team_width) {
+      const float delta = query[d] - point[d];
+      partial = fma(delta, delta, partial);
+    }
+  }
+  if (nnd_team_width == SIMD_WIDTH) return simd_sum(partial);
+  for (uint offset = nnd_team_width / 2u; offset > 0; offset /= 2u) {
+    partial += simd_shuffle_xor(partial, ushort(offset));
+  }
+  return partial;
+}
+
 // Seeding compares a handful of deterministic random blocks in float32.
 // Refinement visits old edges and the neighbors of sampled new/old pivots
 // and reciprocal hints. A threadgroup owns each output row.
@@ -1182,39 +1220,42 @@ kernel void cagra_nnd_update(
   }
   const uint retained = has_prior ? degree : 0u;
   const uint work = seed ? block : (params.pivots + NND_REVERSE) * (degree + 1u);
-  for (uint i = sg; i < retained + work; i += NSG) {
+  const uint teams = SIMD_WIDTH / nnd_team_width;
+  const uint team = lane / nnd_team_width;
+  const uint member = lane % nnd_team_width;
+  const uint total = retained + work;
+  for (uint first = sg; first < total; first += NSG * teams) {
+    const uint i = first + NSG * team;
     uint id = params.n;
-    if (lane == 0) {
-      if (i < retained) {
-        id = previous[i] & NND_ID;
-      } else if (seed) {
-        const uint pos = (block_first + i - retained) % params.n;
-        id = params.partition_ranked != 0 ? seed_order[pos] :
-          uint((size_t(pos) * params.multiplier + params.shift) % params.n);
-      } else {
-        const uint entry = i - retained;
-        const uint pivot = pivots[entry / (degree + 1u)];
-        const uint rank = entry % (degree + 1u);
-        if (pivot < params.n) {
-          id = rank == degree ? pivot :
-            prior[flat_offset(pivot, degree) + rank] & NND_ID;
-        }
-      }
+    if (member == 0 && i < total) {
+      id = nnd_candidate(i, retained, block_first, prior, previous,
+        seed_order, pivots, params, seed);
       const bool preclaimed = !seed && i < retained;
       if (id >= params.n || id == row ||
           (!preclaimed && !nnd_claim(claims, params.claim_slots, id, false))) id = params.n;
     }
-    id = simd_broadcast_first(id);
-    if (id < params.n) {
-      const device float* candidate = data + flat_offset(id, params.p);
-      float partial = 0.0f;
-      for (uint d = lane; d < params.p; d += SIMD_WIDTH) {
-        const float delta = query[d] - candidate[d];
-        partial = fma(delta, delta, partial);
+    if (nnd_team_width == SIMD_WIDTH) {
+      id = simd_broadcast_first(id);
+      if (id < params.n) {
+        const device float* candidate = data + flat_offset(id, params.p);
+        const float distance = nnd_team_distance(candidate, query, params.p, lane, true);
+        if (lane == 0) offer_shortlist(ds + sg * degree, ids + sg * degree,
+          degree, distance, int(id));
       }
-      const float distance = simd_sum(partial);
-      if (lane == 0) offer_shortlist(ds + sg * degree, ids + sg * degree,
-        degree, distance, int(id));
+      continue;
+    }
+    id = simd_shuffle(id, ushort(team * nnd_team_width));
+    const bool valid = id < params.n;
+    const device float* candidate = valid ? data + flat_offset(id, params.p) : point;
+    const float distance = nnd_team_distance(candidate, query, params.p, member, valid);
+    for (uint t = 0; t < teams; ++t) {
+      const ushort owner = ushort(t * nnd_team_width);
+      const uint candidate_id = simd_shuffle(id, owner);
+      const float candidate_distance = simd_shuffle(distance, owner);
+      if (lane == 0 && candidate_id < params.n) {
+        offer_shortlist(ds + sg * degree, ids + sg * degree, degree,
+          candidate_distance, int(candidate_id));
+      }
     }
   }
   if (lane == 0) sort_shortlist_heap(ds + sg * degree, ids + sg * degree, degree);
@@ -1609,11 +1650,19 @@ struct QueryIvfParamsHost {
   std::uint32_t n_reference, n_query, p, qdim, nlist, nprobe, k;
 };
 
-id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device, id<MTLLibrary> library, NSString* name) {
-  id<MTLFunction> function = [library newFunctionWithName:name];
-  if (!function) Rcpp::stop("missing Metal function %s", [name UTF8String]);
+id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device,
+    id<MTLLibrary> library, NSString* name,
+    MTLFunctionConstantValues* constants = nil) {
   NSError* error = nil;
-  id<MTLComputePipelineState> result = [device newComputePipelineStateWithFunction:function error:&error];
+  id<MTLFunction> function = constants == nil
+    ? [library newFunctionWithName:name]
+    : [library newFunctionWithName:name constantValues:constants error:&error];
+  if (!function) {
+    Rcpp::stop("failed to load Metal function `%s`: %s", [name UTF8String],
+      error ? [[error description] UTF8String] : "unknown");
+  }
+  id<MTLComputePipelineState> result =
+    [device newComputePipelineStateWithFunction:function error:&error];
   [function release];
   if (!result) {
     Rcpp::stop("failed to build Metal pipeline `%s`: %s",
@@ -2085,6 +2134,26 @@ struct MetalNndParams {
   std::uint32_t multiplier, inverse, shift, claim_slots, partition_ranked;
 };
 
+std::uint32_t metal_nnd_distance_team() {
+  SEXP option = Rf_GetOption1(Rf_install("faissR.metal_cagra_distance_team"));
+  if (Rf_isNull(option)) return 32;
+  if (Rf_xlength(option) == 1 && Rf_isNumeric(option)) {
+    const auto width = Rf_asReal(option);
+    if (width == 4 || width == 8 || width == 16 || width == 32) {
+      return static_cast<std::uint32_t>(width);
+    }
+  }
+  Rcpp::stop("Metal NN-descent distance team must be 4, 8, 16, or 32");
+}
+
+id<MTLComputePipelineState> metal_nnd_update_pipeline(MetalKnnState& state,
+    std::uint32_t width) {
+  auto values = [[[MTLFunctionConstantValues alloc] init] autorelease];
+  [values setConstantValue:&width type:MTLDataTypeUInt atIndex:0];
+  return [make_pipeline(state.device, state.library, @"cagra_nnd_update", values)
+    autorelease];
+}
+
 constexpr auto kNndReverseWidth = faissr_metal::kCagraNndReverseWidth;
 constexpr std::uint32_t kNndRowsPerBatch = 8192;
 
@@ -2432,6 +2501,7 @@ Rcpp::List metal_cagra_build(MetalKnnState& state, id<MTLBuffer> points,
   double refine_seconds = 0.0;
   double prune_seconds = 0.0;
   double seed_peak_bytes = 0.0;
+  const auto distance_team = nn_descent ? metal_nnd_distance_team() : 32u;
   const auto graph_bytes = static_cast<std::size_t>(n) * index->degree *
     sizeof(std::uint32_t);
   if (nnd.seed_passes > 0) {
@@ -2444,8 +2514,9 @@ Rcpp::List metal_cagra_build(MetalKnnState& state, id<MTLBuffer> points,
         static_cast<std::size_t>(n) * kNndReverseWidth * sizeof(std::uint32_t));
       seed_peak_bytes = live_bytes + metal_live_buffer_bytes(
         {previous.get(), next.get(), reverse.get()});
-      auto update = [make_pipeline(state.device, state.library,
-        @"cagra_nnd_update") autorelease];
+      auto seed_update = metal_nnd_update_pipeline(state, 32);
+      auto refine_update = distance_team == 32 ? seed_update :
+        metal_nnd_update_pipeline(state, distance_team);
       auto incoming = [make_pipeline(state.device, state.library,
         @"cagra_nnd_reverse") autorelease];
       MetalNndParams params{index->n, index->p, initial_degree, 0, 0, 0, 0,
@@ -2479,7 +2550,7 @@ Rcpp::List metal_cagra_build(MetalKnnState& state, id<MTLBuffer> points,
             partition_seconds += std::chrono::duration<double>(
               Clock::now() - partition_started).count();
           }
-          metal_nnd_update(state, update, points, previous.get(), next.get(),
+          metal_nnd_update(state, seed_update, points, previous.get(), next.get(),
             reverse.get(), params, partition_seed ? &partition : nullptr);
           std::swap(previous, next);
         }
@@ -2493,7 +2564,7 @@ Rcpp::List metal_cagra_build(MetalKnnState& state, id<MTLBuffer> points,
         params.last = params.round + 1 == nnd.iterations;
         metal_nnd_reverse(state, incoming, previous.get(), reverse.get(),
           params);
-        metal_nnd_update(state, update, points, previous.get(), next.get(),
+        metal_nnd_update(state, refine_update, points, previous.get(), next.get(),
           reverse.get(), params);
         std::swap(previous, next);
       }
@@ -2594,6 +2665,7 @@ Rcpp::List metal_cagra_build(MetalKnnState& state, id<MTLBuffer> points,
     params["nn_descent_seed_passes"] = nnd.seed_passes;
     params["nn_descent_pivots"] = nnd.pivots;
     params["nn_descent_iterations"] = nnd.iterations;
+    params["nn_descent_distance_team"] = distance_team;
     params["nn_descent_pivot_refill"] = true;
     params["nn_descent_reciprocal_slots"] = kNndReverseWidth;
     params["nn_descent_retained_membership"] = "candidate_hash";

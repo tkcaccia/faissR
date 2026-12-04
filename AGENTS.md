@@ -3,6 +3,12 @@
 Read `docs/package-testing.md` before changing build configuration or claiming
 cross-platform support. The shared harness is `.github/package-check/`.
 
+faissR owns native KNN selection, tuning, index construction, search, and
+candidate merging for resident and file-backed CPU, CUDA, and Metal inputs.
+Keep the tiled Metal CAGRA builder here. Downstream packages should call
+faissR through its installed interfaces, including the internal native
+interfaces where appropriate.
+
 - Preserve the user's working tree and existing libraries, containers and results.
 - Build one source tarball and test its identical SHA256 on every platform.
 - Windows diagnostic stubs are not a functional FAISS pass.
