@@ -1,5 +1,11 @@
 # faissR 0.1
 
+- Add an internal Metal CAGRA NN-descent builder that refines
+  overlapping tiles to convergence, merges the candidates in their
+  original float32 geometry, and checks the unified-memory budget.
+  Set the private `faissR.metal_cagra_tiled` option to exercise it on
+  eligible Metal hardware.
+
 - Add smaller Metal SIMD teams for NN-descent refinement. The internal
   `faissR.metal_cagra_distance_team` option selects teams of 4, 8, 16,
   or 32 lanes. Native results record the selected width.

@@ -14,3 +14,13 @@ The complete license text is installed as
 licenses/DLPACK-LICENSE.txt.
 
 No DLPack runtime library is bundled.
+
+Tiled Metal NN-descent SIMD-group join
+------------------------------------
+The layout and multiply-accumulate loop in src/faissr_metal_tiled_join.h
+are adapted from mlxvs (https://github.com/mikepapadim/mlxvs),
+src/nnd_kernels.h at commit 7683358d7132bcba6ef9a7cd9c4a656dce61134d.
+Copyright 2026 mikepapadim. The mlxvs NN-descent kernels derive from the
+JVector jvector-gpu module (https://github.com/datastax/jvector),
+copyright DataStax, Inc. The adapted source is licensed under Apache
+License 2.0. See FAISS-APACHE-LICENSE for the license text.
