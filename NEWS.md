@@ -3,14 +3,15 @@
 - Add an internal file-backed CUDA CAGRA routing method. It
   indexes each reference once, searches nearby partitions, and
   merges candidate runs on disk. The active reference can be cached
-  for exact float32 reranking within the host budget. The ordinary
-  file-backed selector keeps its existing defaults.
+  for exact float32 reranking within the host budget. Eligible single-device
+  file-backed CAGRA calls prefer this route. Admission checks include SSD
+  space and partition capacity.
 
 - Add an internal Metal CAGRA NN-descent builder that refines
   overlapping tiles to convergence, merges the candidates in their
   original float32 geometry, and checks the unified-memory budget.
-  Set the private `faissR.metal_cagra_tiled` option to exercise it on
-  eligible Metal hardware.
+  File-backed Metal CAGRA prefers this builder on supported hardware
+  and reports which builder ran.
 
 - Add smaller Metal SIMD teams for NN-descent refinement. The internal
   `faissR.metal_cagra_distance_team` option selects teams of 4, 8, 16,

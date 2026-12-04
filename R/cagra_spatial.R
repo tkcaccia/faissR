@@ -70,9 +70,24 @@ cagra_spatial_read_ids <- function(path, rows, maximum) {
     ids
 }
 
+cagra_file_spatial_default <- function(source, k, output, target, workers,
+        host_limit, device_limit) {
+    if (source$nrow < 1000000L || source$ncol < 64L ||
+            source$ncol > 128L || k > 64L) {
+        return(list(reason = "spatial_shape_not_admitted"))
+    }
+    cagra_file_spatial(source, k, output, target, workers, host_limit,
+        device_limit, minimum = 2L, allow_decline = TRUE)
+}
+
 cagra_file_spatial <- function(source, k, output, target, workers,
         host_limit, device_limit, minimum = 1L, maximum = 4L,
-        margin = 0.30, seed = 42L, partition_limit = source$nrow) {
+        margin = 0.30, seed = 42L, partition_limit = source$nrow,
+        allow_decline = FALSE) {
+    decline <- function(reason, message) {
+        if (allow_decline) return(list(reason = reason))
+        stop(message, call. = FALSE)
+    }
     stopifnot(file_cagra_compact_supported_cpp(), !file.exists(output),
         k <= 1023, minimum >= 1, maximum >= minimum, maximum <= 4,
         partition_limit >= 1, dir.exists(dirname(output)))
@@ -83,31 +98,44 @@ cagra_file_spatial <- function(source, k, output, target, workers,
     parts <- paste0(paths, ".part")
     if (any(file.exists(c(paths, parts)))) stop("KNN graph output already exists.")
     on.exit(unlink(parts), add = TRUE)
+    free <- cagra_spatial_io("space", path = scratch) - 2 * 1024^3
+    minimum_disk <- as.double(source$nrow) * (8 + 16 * k)
+    if (free < minimum_disk) return(decline("spatial_scratch_exceeds_ssd",
+        "Insufficient SSD space for routed candidates and graph output."))
     settings <- cagra_spatial_plan(source, k, target, workers,
         host_limit, device_limit, partition_limit)
-    free <- cagra_spatial_io("space", path = scratch) - 2 * 1024^3
-    if (free < 8 * as.double(source$nrow) * k) {
-        stop("Insufficient SSD space for spatial CAGRA output.")
-    }
+    if (1.5 * as.double(source$nrow) / settings$capacity > 128L)
+        return(decline("spatial_partition_count_exceeds_limit",
+            "Spatial CAGRA needs more partitions than the merge fan-in allows."))
     old <- options(faissR.cuvs_cagra_compact_profile = settings$profile,
         faissR.cuvs_cagra_compact_reference_cache = TRUE)
     on.exit(options(old), add = TRUE)
     start <- proc.time()[["elapsed"]]
     packed <- cagra_spatial_pack(source, scratch, settings$capacity, workers,
         minimum, maximum, margin, seed, host_limit, FALSE)
+    if (isTRUE(packed$capacity_exceeded))
+        return(decline("spatial_partition_exceeds_capacity",
+            "Spatial CAGRA partition exceeds its bounded row count."))
     memberships <- sum(as.double(packed$counts))
     budget <- memberships * (4 + 8 * k) + 8 * as.double(source$nrow) * k
-    if (cagra_spatial_io("space", path = scratch) - 2 * 1024^3 < budget) {
-        stop("Insufficient SSD space for routed candidates and graph output.")
-    }
+    if (cagra_spatial_io("space", path = scratch) - 2 * 1024^3 < budget)
+        return(decline("spatial_scratch_exceeds_ssd",
+            "Insufficient SSD space for routed candidates and graph output."))
     routing <- proc.time()[["elapsed"]] - start
     primary <- seq_len(length(packed$counts) %/% 2L)
     groups <- primary[packed$counts[primary] > 0L]
     if (length(groups) != length(primary) ||
         any(packed$counts[groups] < settings$minimum_rows)) {
-        stop("A spatial partition is too small for the selected CAGRA search.")
+        return(decline("spatial_partition_too_small",
+            "A spatial partition is too small for the selected CAGRA search."))
     }
+    extras <- packed$counts[groups + length(primary)]
+    if (any(8 * extras > 0.15 * settings$host_limit))
+        return(decline("spatial_query_mapping_exceeds_ram",
+            "Spatial CAGRA query mapping exceeds its host memory reserve."))
+    start <- proc.time()[["elapsed"]]
     settings$scale <- file_cagra_compact_scale_cpp(source)
+    scan <- proc.time()[["elapsed"]] - start
     results <- lapply(groups, function(group) file.path(scratch,
         paste0("candidates-", group, c("-primary.bin", "-other.bin"))))
     fits <- Map(function(group, path) {
@@ -118,18 +146,37 @@ cagra_file_spatial <- function(source, k, output, target, workers,
     start <- proc.time()[["elapsed"]]
     cagra_spatial_io("merge", paths = results, indices = parts[[1L]],
         distances = parts[[2L]], rows = source$nrow, k = k)
+    merged <- proc.time()[["elapsed"]] - start
+    total <- function(name) sum(vapply(fits, "[[", numeric(1L), name))
+    params <- fits[[1L]][c("candidate_order", "search_width", "search_queue",
+        "search_candidates", "rerank_shortlist", "nn_descent_iterations")]
+    params$builder <- "nn_descent"
+    params$target_recall <- target
+    params$query_batch_rows <- settings$batch
+    result <- list(backend_used = "cuda_cuvs_cagra_compact_routed",
+        paths = paths, params = params, device_ids = 0L, workers = workers,
+        groups = fits, scan_seconds = scan,
+        partition_rows = packed$counts[groups],
+        queried_rows = sum(as.double(packed$counts)),
+        stored_all_vectors = FALSE, candidate_and_output_bytes = budget,
+        routing_seconds = routing, merge_seconds = merged,
+        build_seconds = total("build_seconds"),
+        build_and_upload_seconds = routing + scan +
+            total("build_seconds") + total("pack_seconds"),
+        query_seconds = total("search_seconds") +
+            total("rerank_and_consume_seconds"),
+        merge_write_seconds = merged,
+        device_bytes_estimate = max(vapply(fits, "[[", numeric(1L),
+            "planned_peak_device_bytes")),
+        memory = list(host_budget_bytes = host_limit,
+            device_budget_bytes = device_limit,
+            maximum_partition_rows = settings$capacity))
     published <- file.rename(parts, paths)
     if (!all(published)) {
         unlink(paths[published])
         stop("Cannot publish routed KNN graph.")
     }
-    list(backend_used = "cuda_cuvs_cagra_compact_routed", paths = paths,
-        groups = fits, partition_rows = packed$counts[groups],
-        queried_rows = sum(as.double(packed$counts)),
-        stored_all_vectors = FALSE, candidate_and_output_bytes = budget,
-        routing_seconds = routing, merge_seconds = proc.time()[["elapsed"]] - start,
-        memory = list(host_budget_bytes = host_limit, device_budget_bytes = device_limit,
-            maximum_partition_rows = settings$capacity))
+    result
 }
 
 cagra_spatial_plan <- function(source, k, target, workers, host_limit,

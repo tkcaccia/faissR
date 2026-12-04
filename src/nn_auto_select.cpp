@@ -15,6 +15,8 @@
 #ifdef __APPLE__
 bool faissr_metal_file_capacity(double bytes);
 bool faissr_metal_cagra_uses_nn_descent(double recall);
+double faissr_metal_file_tiled_workspace(int rows, int columns, int k,
+                                        double target, double limit);
 double faissr_metal_cagra_workspace(int rows, int columns, int qdim,
     double shortlist_bytes, int degree, bool nn_descent);
 #endif
@@ -1681,8 +1683,18 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
     cuda_auto_cagra_shape(n, p, k);
 
   List metal_profile;
+  double metal_tiled_bytes = 0;
 #ifdef __APPLE__
   if (backend == "metal" && metal_method == "auto" && cuda_method == "auto" &&
+      self && file && !bounded_exact && metric == "euclidean" && known_shape &&
+      (!request.containsElementNamed("allow_metal_tiled") ||
+       as<bool>(request["allow_metal_tiled"]))) {
+    const double limit = request.containsElementNamed("memory_limit_bytes") ?
+      as<double>(request["memory_limit_bytes"]) :
+      std::numeric_limits<double>::infinity();
+    metal_tiled_bytes = faissr_metal_file_tiled_workspace(n, p, k, recall, limit);
+  }
+  if (metal_tiled_bytes == 0 && backend == "metal" && metal_method == "auto" && cuda_method == "auto" &&
       self && allow_ivf && metric == "euclidean" && known_shape) {
     metal_profile = metal_cagra_wide_profile(request, n, p, k, recall, file);
   }
@@ -1728,6 +1740,9 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
     }
     method = metal_method;
     reason = "metal_cagra_requested";
+  } else if (metal_tiled_bytes > 0) {
+    method = "cagra";
+    reason = "metal_tiled_cagra_fits";
   } else if (metal_profile_fits) {
     method = "cagra";
     reason = "metal_cagra_profile_fits";
@@ -1791,6 +1806,9 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
     selected["resources"] = plan;
   }
   if (profile.size() > 0) selected["cuda_cagra_admission"] = profile;
+  if (metal_tiled_bytes > 0) selected["metal_cagra_admission"] = List::create(
+    _["fits"] = true, _["workspace_bytes"] = metal_tiled_bytes,
+    _["profile_source"] = "tiled_nn_descent");
   if (metal_profile.size() > 0) selected["metal_cagra_admission"] = metal_profile;
   // Keep ImageNet resident on the validated width-four native preset.
   if (profile_fits &&

@@ -11,8 +11,9 @@ constexpr std::uint32_t kTiledJoinWidth = 64;
 constexpr std::uint32_t kTiledSortWidth = 256;
 constexpr double kTiledReserve = 128.0 * 1024 * 1024;
 
-bool metal_cagra_tiled_enabled() {
-  return Rf_asLogical(Rf_GetOption1(Rf_install("faissR.metal_cagra_tiled"))) == TRUE;
+bool metal_cagra_tiled_enabled(bool file_backed = false) {
+  SEXP option = Rf_GetOption1(Rf_install("faissR.metal_cagra_tiled"));
+  return Rf_isNull(option) ? file_backed : Rf_asLogical(option) == TRUE;
 }
 
 std::uint32_t metal_cagra_tiled_row_limit() {
@@ -32,18 +33,25 @@ struct MetalTiledPlan {
 };
 
 MetalTiledPlan metal_cagra_tiled_plan(id<MTLDevice> device, std::uint32_t rows,
-    std::uint32_t columns, std::uint32_t degree, double limit) {
+    std::uint32_t columns, std::uint32_t degree, double limit,
+    bool required) {
+  const auto unavailable = [required](const char* reason) {
+    if (required) Rcpp::stop("%s", reason);
+    return MetalTiledPlan{};
+  };
+  if (device == nil) return unavailable("Tiled Metal CAGRA needs a Metal GPU");
 #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 130000
   if (@available(macOS 13.0, *)) {
     if (![device supportsFamily:MTLGPUFamilyApple8])
-      Rcpp::stop("Tiled Metal CAGRA requires an Apple8 or newer GPU");
+      return unavailable("Tiled Metal CAGRA requires an Apple8 or newer GPU");
   } else
 #endif
   {
-    Rcpp::stop("Tiled Metal CAGRA requires macOS 13 or newer");
+    return unavailable("Tiled Metal CAGRA requires macOS 13 or newer");
   }
   if (rows < kTiledMinRows || columns > 128 || degree == 0 || degree > 64)
-    Rcpp::stop("Tiled Metal CAGRA requires at least 4096 rows and at most 128 features");
+    return unavailable("Tiled Metal CAGRA requires at least 4096 rows "
+                       "and at most 128 features");
 
   const auto capped = std::min(limit, static_cast<double>([device recommendedMaxWorkingSetSize])) -
     metal_current_allocated_bytes(device);
@@ -68,14 +76,16 @@ MetalTiledPlan metal_cagra_tiled_plan(id<MTLDevice> device, std::uint32_t rows,
   const double biggest_tile_row = std::max(proposal, 4.0 * merge_rows);
   if (!std::isfinite(capped) || capped < other || points > array_limit ||
       initial > array_limit || capped < base + kTiledMinRows * per_tile_row) {
-    Rcpp::stop("Tiled Metal CAGRA exceeds the unified memory budget or buffer limit");
+    return unavailable("Tiled Metal CAGRA exceeds the unified memory "
+                       "budget or buffer limit");
   }
   const auto max_tile = static_cast<std::uint32_t>(std::min({
     static_cast<double>(rows), static_cast<double>(metal_cagra_tiled_row_limit()),
     std::floor((capped - base) / per_tile_row),
     std::floor(array_limit / biggest_tile_row)}));
   if (max_tile < kTiledMinRows)
-    Rcpp::stop("Tiled Metal CAGRA cannot fit a tile under the unified memory budget");
+    return unavailable("Tiled Metal CAGRA cannot fit a tile under the "
+                       "unified memory budget");
   return {max_tile, std::max(other, base + max_tile * per_tile_row)};
 }
 

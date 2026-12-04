@@ -27,6 +27,7 @@ test_that("Metal CAGRA merges overlapping tiles before a full-reference search",
     }
     expect_s3_class(expect_error_independent, "error")
     expect_match(conditionMessage(expect_error_independent), "memory budget")
+    options(faissR.metal_cagra_tiled = NULL)
     index <- build(cap)
     on.exit(faissR:::file_metal_cagra_release_cpp(index$pointer), add = TRUE)
     expect_identical(index$params$builder, "metal_nn_descent_overlapping_tiles")

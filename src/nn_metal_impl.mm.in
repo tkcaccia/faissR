@@ -2740,7 +2740,7 @@ Rcpp::List faissr_metal_knn_float_impl(
     const std::string& metric_name, double target,
     std::chrono::steady_clock::time_point t0,
     const std::function<void(float*)>& read_file = {},
-    double file_limit = std::numeric_limits<double>::infinity()) {
+    MetalTiledPlan file_plan = {}) {
   using Clock = std::chrono::steady_clock;
   const faissr_metal::KnnMetric metric = faissr_metal::parse_knn_metric(metric_name);
   std::vector<float>& data = input.values;
@@ -2775,10 +2775,6 @@ Rcpp::List faissr_metal_knn_float_impl(
       "buffer offsets; use exact search for this input.", kMaxP
     );
   }
-  const bool tiled_build = cagra && metal_cagra_tiled_enabled();
-  const MetalNndProfile nnd = tiled_build ? MetalNndProfile{4, 16,
-    target == 0.90 ? 8u : target == 0.95 ? 12u : 16u} :
-    cagra ? metal_nnd_profile(target) : MetalNndProfile{};
   const bool balanced = cagra &&
     faissr_metal::cagra_balanced_shape(n, p, k, target);
   const int qdim = faissr_metal::ivf_projection_dimensions(p, balanced);
@@ -2823,11 +2819,17 @@ Rcpp::List faissr_metal_knn_float_impl(
       metal_current_allocated_bytes(device);
 
     const auto load_start = Clock::now();
-    MetalTiledPlan tiled{};
-    if (tiled_build) {
+    MetalTiledPlan tiled = file_plan;
+    if (cagra && !read_file && metal_cagra_tiled_enabled()) {
       tiled = metal_cagra_tiled_plan(device, n, p,
-        faissr_metal::cagra_graph_degree(n, p, k, target, true), file_limit);
-    } else if (nnd.seed_passes > 0) {
+        faissr_metal::cagra_graph_degree(n, p, k, target, true),
+        std::numeric_limits<double>::infinity(), true);
+    }
+    const bool tiled_build = tiled.tile_rows != 0;
+    const auto nnd = tiled_build ? MetalNndProfile{4, 16,
+      target == 0.90 ? 8u : target == 0.95 ? 12u : 16u} :
+      cagra ? metal_nnd_profile(target) : MetalNndProfile{};
+    if (!tiled_build && nnd.seed_passes > 0) {
       metal_nnd_check_capacity(device, n, p, k, target);
     }
     id<MTLBuffer> data_buffer = metal_shared_buffer(device,
@@ -3422,6 +3424,23 @@ double faissr_metal_cagra_workspace(int rows, int columns, int qdim,
     faissr_metal::cagra_workspace_bytes(rows, columns, qdim, shortlist_bytes, degree);
 }
 
+static MetalTiledPlan metal_cagra_file_plan(int rows, int columns, int k,
+    double target, double limit, bool required) {
+  if (!metal_cagra_tiled_enabled(true) ||
+      !faissr_metal::cagra_shape_supported(rows, columns, k)) return {};
+  @autoreleasepool {
+    id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
+    const auto degree = faissr_metal::cagra_graph_degree(
+      rows, columns, k, target, true);
+    return metal_cagra_tiled_plan(device, rows, columns, degree, limit, required);
+  }
+}
+
+double faissr_metal_file_tiled_workspace(int rows, int columns, int k,
+                                        double target, double limit) {
+  return metal_cagra_file_plan(rows, columns, k, target, limit, false).bytes;
+}
+
 Rcpp::List faissr_metal_file_cagra_build_impl(int rows, int columns, int k,
     double target, double limit, const std::function<void(float*)>& read) {
   const double reference = 4.0 * rows * columns;
@@ -3436,18 +3455,20 @@ Rcpp::List faissr_metal_file_cagra_build_impl(int rows, int columns, int k,
     kMetalSimdGroups * shortlist * sizeof(int);
   const double estimate = faissr_metal_cagra_workspace(
     rows, columns, qdim, shortlist_bytes, degree, nn_descent);
-  const bool tiled = metal_cagra_tiled_enabled();
+  const auto tiled = metal_cagra_file_plan(rows, columns, k, target,
+    limit, metal_cagra_tiled_enabled());
   if (!std::isfinite(limit) || limit <= 0 ||
-      (!tiled && (estimate > limit || !faissr_metal_file_capacity(estimate)))) {
+      (!tiled.tile_rows &&
+       (estimate > limit || !faissr_metal_file_capacity(estimate)))) {
     Rcpp::stop("File-backed Metal CAGRA exceeds the unified memory budget");
   }
   faissr_metal::FloatMatrix input;
   input.nrow = rows;
   input.ncol = columns;
   Rcpp::List out = faissr_metal_knn_float_impl(std::move(input), k,
-    "cagra", "euclidean", target, std::chrono::steady_clock::now(), read, limit);
+    "cagra", "euclidean", target, std::chrono::steady_clock::now(), read, tiled);
   out["reference_bytes"] = reference;
-  if (!tiled) out["device_bytes_estimate"] = estimate;
+  if (!tiled.tile_rows) out["device_bytes_estimate"] = estimate;
   out["host_batch_bytes_estimate"] =
     static_cast<double>(MetalCagraIndex::capacity) * k * 12;
   return out;

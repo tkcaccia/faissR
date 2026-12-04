@@ -84,7 +84,7 @@ List cagra_spatial_pack(List spec, NumericMatrix centers_r,
     for (int list = 0; list < streams; ++list) {
       const std::size_t limit = list < lists ? capacity : file.rows;
       if (counts[list] > limit - total[list]) {
-        Rcpp::stop("Spatial CAGRA partition exceeds its bounded row count.");
+        return List::create(Rcpp::_["capacity_exceeded"] = true);
       }
       starts[list + 1] = starts[list] + counts[list];
       next[list] = starts[list];
