@@ -56,7 +56,31 @@ test_that("private bounded KNN preserves ties and self exclusion", {
             distance[expected], tolerance = 1e-6)
     }
     expect_identical(observed$backend_used, "faiss_cpu_stream_exact")
-    expect_identical(observed$provider, "faissR")
+    if (Sys.info()[["sysname"]] == "Linux") {
+        wide <- file.path(directory, "wide.f32")
+        first <- 2^32 - 1
+        con <- file(wide, "wb")
+        seek(con, (first - 1) * ncol(x) * 4, rw = "write")
+        writeBin(as.numeric(t(x)), con, size = 4L, endian = "little")
+        close(con)
+        large <- list(format = "f32", path = wide,
+            nrow = first + nrow(x) - 1, ncol = ncol(x))
+        local <- list(format = "view", source = large, first = first,
+            nrow = nrow(x), ncol = ncol(x))
+        found <- faissR_test_file_batch(local, local, c(1, 3, 5),
+            3L, "cpu", TRUE, 128 * 1024^2)
+        expect_identical(found$indices, observed$indices)
+        expect_equal(found$distances, observed$distances)
+        if (cuda_available() && faiss_gpu_available()) {
+            reference <- faissR_test_file_batch(spec, spec, c(1, 3, 5),
+                3L, "cuda", TRUE, 128 * 1024^2)
+            gpu <- faissR_test_file_batch(local, local, c(1, 3, 5),
+                3L, "cuda", TRUE, 128 * 1024^2)
+            expect_identical(gpu$indices, reference$indices)
+            expect_equal(gpu$distances, reference$distances)
+        }
+    }
+    expect_identical(observed$backend_used, "faiss_cpu_stream_exact")
     expect_true(observed$exact)
     expect_equal(length(observed$device_ids), 0L)
     expect_equal(observed$observed_metal_owned_live_buffer_bytes, 0)

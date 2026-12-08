@@ -1,4 +1,5 @@
 #include <Rcpp.h>
+#include "faissr_file_matrix.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -2632,64 +2633,10 @@ struct HnswFileSource {
   std::string format;
 };
 
-int hnsw_file_positive_int(SEXP value, const char* name) {
-  if (Rf_length(value) != 1) {
-    Rcpp::stop("%s must be a scalar integer", name);
-  }
-  const double number = Rcpp::as<double>(value);
-  if (!std::isfinite(number) || number < 1 ||
-      number != std::floor(number) || number > INT_MAX) {
-    Rcpp::stop("%s must be a positive integer within FAISS limits", name);
-  }
-  return static_cast<int>(number);
-}
-
 HnswFileSource hnsw_file_source(Rcpp::List spec) {
-  const std::string format = Rcpp::as<std::string>(spec["format"]);
-  if (format == "view") {
-    HnswFileSource source = hnsw_file_source(
-      Rcpp::as<Rcpp::List>(spec["source"]));
-    const int first = hnsw_file_positive_int(spec["first"], "view first");
-    const int rows = hnsw_file_positive_int(spec["nrow"], "view nrow");
-    if (first > source.rows || rows > source.rows - first + 1) {
-      Rcpp::stop("HNSW file-backed view exceeds its source");
-    }
-    source.first += static_cast<std::uint64_t>(first - 1);
-    source.rows = rows;
-    source.format = "view_" + source.format;
-    return source;
-  }
-  if (format != "f32" && format != "fbin") {
-    Rcpp::stop("HNSW file-backed input must be f32 or fbin");
-  }
-  HnswFileSource source;
-  source.path = Rcpp::as<std::string>(spec["path"]);
-  source.rows = hnsw_file_positive_int(spec["nrow"], "nrow");
-  source.columns = hnsw_file_positive_int(spec["ncol"], "ncol");
-  source.header_bytes = format == "fbin" ? 8u : 0u;
-  source.format = format;
-  if (static_cast<std::uint64_t>(source.rows) >
-      (std::numeric_limits<std::uint64_t>::max() -
-       source.header_bytes) / (4ULL * source.columns)) {
-    Rcpp::stop("HNSW file-backed dimensions exceed native limits");
-  }
-  const std::uint64_t expected = source.header_bytes +
-    4ULL * source.rows * source.columns;
-  if (source.path.empty() ||
-      !std::filesystem::is_regular_file(source.path) ||
-      std::filesystem::file_size(source.path) != expected) {
-    Rcpp::stop("HNSW file-backed source size differs from descriptor");
-  }
-  if (format == "fbin") {
-    std::ifstream input(source.path, std::ios::binary);
-    std::uint32_t shape[2] = {0, 0};
-    input.read(reinterpret_cast<char*>(shape), sizeof(shape));
-    if (!input || shape[0] != static_cast<std::uint32_t>(source.rows) ||
-        shape[1] != static_cast<std::uint32_t>(source.columns)) {
-      Rcpp::stop("HNSW fbin header differs from descriptor");
-    }
-  }
-  return source;
+  const auto source = faissr_file::file_matrix(spec, INT_MAX);
+  return {source.path, static_cast<int>(source.rows),
+    static_cast<int>(source.columns), source.first, source.header, source.format};
 }
 
 SEXP faiss_hnsw_file_index_build_impl(SEXP file_spec, int m,

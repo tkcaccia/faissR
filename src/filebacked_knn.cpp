@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "faissr_file_matrix.hpp"
 #include "faissr_metal_common.h"
 
 #ifdef FAISSR_HAS_CUVS_COMPACT
@@ -94,13 +95,11 @@ void faissr_metal_file_cagra_release_impl(SEXP pointer);
 
 namespace {
 
-struct FileMatrix {
-  std::string path;
-  std::uint64_t rows;
-  std::uint64_t columns;
-  std::uint64_t first;
-  std::uint64_t header;
-};
+using faissr_file::FileMatrix;
+using faissr_file::file_knn_row_limit;
+using faissr_file::file_matrix;
+using faissr_file::file_view_parent_limit;
+using faissr_file::positive_integer;
 
 struct BatchSource {
   FileMatrix file;
@@ -116,69 +115,16 @@ struct BatchSource {
   }
 };
 
-std::uint64_t positive_integer(SEXP value, const char* name) {
-  const double number = Rcpp::as<double>(value);
-  if (!std::isfinite(number) || number < 1 ||
-      number != std::floor(number) || number > 9007199254740991.0) {
-    Rcpp::stop("%s must be an exact positive integer", name);
-  }
-  return static_cast<std::uint64_t>(number);
-}
-
-FileMatrix file_matrix(Rcpp::List spec) {
-  const std::string format = Rcpp::as<std::string>(spec["format"]);
-  if (format == "view") {
-    FileMatrix source = file_matrix(Rcpp::as<Rcpp::List>(spec["source"]));
-    const auto first = positive_integer(spec["first"], "view first");
-    const auto rows = positive_integer(spec["nrow"], "view nrow");
-    if (first > source.rows || rows > source.rows - first + 1) {
-      Rcpp::stop("File-backed view exceeds its source");
-    }
-    source.first += first - 1;
-    source.rows = rows;
-    return source;
-  }
-  if (format != "f32" && format != "fbin") {
-    Rcpp::stop("File-backed KNN requires f32 or fbin input");
-  }
-  FileMatrix result{
-    Rcpp::as<std::string>(spec["path"]),
-    positive_integer(spec["nrow"], "nrow"),
-    positive_integer(spec["ncol"], "ncol"),
-    0,
-    format == "fbin" ? 8u : 0u
-  };
-  if (result.rows > std::numeric_limits<std::uint32_t>::max() ||
-      result.columns > std::numeric_limits<int>::max() ||
-      result.rows > (std::numeric_limits<std::uint64_t>::max() -
-        result.header) / (4 * result.columns)) {
-    Rcpp::stop("File-backed dimensions exceed native limits");
-  }
-  const std::uint64_t expected = result.header +
-    result.rows * result.columns * 4;
-  if (!std::filesystem::is_regular_file(result.path) ||
-      std::filesystem::file_size(result.path) != expected) {
-    Rcpp::stop("File-backed source size differs from descriptor");
-  }
-  if (format == "fbin") {
-    std::ifstream input(result.path, std::ios::binary);
-    std::uint32_t shape[2] = {0, 0};
-    input.read(reinterpret_cast<char*>(shape), sizeof(shape));
-    if (!input || shape[0] != result.rows ||
-        shape[1] != result.columns) {
-      Rcpp::stop("fbin header differs from descriptor");
-    }
-  }
-  return result;
-}
-
-BatchSource batch_source(Rcpp::List spec) {
+BatchSource batch_source(
+    Rcpp::List spec, std::uint64_t row_limit = file_knn_row_limit) {
   const std::string format = Rcpp::as<std::string>(spec["format"]);
   if (format == "view") {
     BatchSource source = batch_source(
-      Rcpp::as<Rcpp::List>(spec["source"]));
+      Rcpp::as<Rcpp::List>(spec["source"]), file_view_parent_limit);
     const auto first = positive_integer(spec["first"], "view first");
     const auto rows = positive_integer(spec["nrow"], "view nrow");
+    if (rows > row_limit)
+      Rcpp::stop("KNN view size exceeds native row limits");
     if (first > source.file.rows ||
         rows > source.file.rows - first + 1) {
       Rcpp::stop("KNN view exceeds its source");
@@ -217,7 +163,7 @@ BatchSource batch_source(Rcpp::List spec) {
     source.memory_rows = source.file.rows;
     source.memory = true;
   } else {
-    source.file = file_matrix(spec);
+    source.file = file_matrix(spec, row_limit);
   }
   return source;
 }

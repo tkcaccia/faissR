@@ -89,6 +89,31 @@ test_that("private file-backed HNSW build streams and searches correctly", {
                  first = 11L, nrow = 100L)
     viewed <- faissR_test_file_hnsw_build(view, 16L, 80L, 2L, 17L)
     expect_identical(attr(viewed, "n"), 100L)
+    if (Sys.info()[["sysname"]] == "Linux") {
+        wide <- file.path(directory, "wide.f32")
+        first <- 2^32 - 3
+        con <- file(wide, "wb")
+        seek(con, (first - 1) * ncol(x) * 4, rw = "write")
+        writeBin(as.numeric(t(x[1:12, ])), con, size = 4L, endian = "little")
+        close(con)
+        large <- list(format = "f32", path = wide,
+            nrow = first + 11, ncol = ncol(x))
+        tail <- list(format = "view", source = large, first = first, nrow = 12)
+        nested <- list(format = "view", source = tail, first = 5, nrow = 8)
+        small <- within(nested, source <- list(format = "view",
+            source = raw_spec, first = 1, nrow = 12))
+        build <- function(source) faissR_test_file_hnsw_build(
+            source, 8L, 32L, 1L, 8L)
+        query <- float::fl(x[c(5L, 12L), , drop = FALSE])
+        observed <- faissR_test_file_hnsw_search(
+            build(nested), query, 3L, 16L)
+        expected <- faissR_test_file_hnsw_search(
+            build(small), query, 3L, 16L)
+        expect_identical(observed$indices, expected$indices)
+        expect_equal(observed$distances, expected$distances)
+        expect_error(build(large), "native limits")
+        expect_error(build(within(nested, first <- 6)), "view exceeds")
+    }
     tiny_view <- within(view, nrow <- 7L)
     tiny <- faissR_test_file_hnsw_build(
         tiny_view, 16L, 80L, 2L, 7L)
