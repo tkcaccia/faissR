@@ -8,19 +8,32 @@ cagra_spatial_pack <- function(source, scratch, capacity, workers,
     if (groups > 128L) {
         stop("Spatial CAGRA needs more partitions than the merge fan-in allows.")
     }
-    groups <- as.integer(groups)
-    samples <- as.integer(min(source$nrow, 65536, max(8192, groups * 128)))
-    points <- cagra_spatial_io("sample", source = source, samples = samples)
-    centers <- fast_kmeans(points, centers = groups, backend = "cpu",
-        max_iter = 20L, n_init = 1L, n_threads = workers, seed = seed,
-        tuning = "fixed")$centers
     bytes_per_row <- 4 * (source$ncol * (1 + maximum) + 2 * maximum)
     batch <- as.integer(min(32768, floor(host_limit / (16 * bytes_per_row))))
     if (batch < 1L) stop("Spatial CAGRA routing exceeds the host memory cap.")
-    cagra_spatial_io("pack", source = source, centers = centers,
-        prefix = file.path(scratch, "partition"), batch = batch,
-        workers = workers, capacity = capacity, minimum = minimum,
-        maximum = maximum, margin = margin, store_vectors = store_vectors)
+    attempts <- integer()
+    repeat {
+        groups <- as.integer(groups)
+        attempts <- c(attempts, groups)
+        samples <- as.integer(min(source$nrow, 65536, max(8192, groups * 128)))
+        points <- cagra_spatial_io("sample", source = source, samples = samples)
+        centers <- fast_kmeans(points, centers = groups, backend = "cpu",
+            max_iter = 20L, n_init = 1L, n_threads = workers, seed = seed,
+            tuning = "fixed")$centers
+        prefix <- file.path(scratch, "partition")
+        packed <- cagra_spatial_io("pack", source = source, centers = centers,
+            prefix = prefix, batch = batch, workers = workers,
+            capacity = capacity, minimum = minimum, maximum = maximum,
+            margin = margin, store_vectors = store_vectors)
+        if (!isTRUE(packed$capacity_exceeded) || groups == 128L) {
+            packed$routing_attempts <- attempts
+            return(packed)
+        }
+        paths <- paste0(prefix, "-", seq_len(2L * groups) - 1L)
+        if (unlink(c(paste0(paths, ".u32"), paste0(paths, ".f32"))) != 0L)
+            stop("Could not release partial CAGRA routing files.")
+        groups <- min(128L, ceiling(1.5 * groups))
+    }
 }
 
 cagra_spatial_search <- function(packed, group, settings, path, source) {
@@ -156,6 +169,7 @@ cagra_file_spatial <- function(source, k, output, target, workers,
     result <- list(backend_used = "cuda_cuvs_cagra_compact_routed",
         paths = paths, params = params, device_ids = 0L, workers = workers,
         groups = fits, scan_seconds = scan,
+        routing_attempts = packed$routing_attempts,
         partition_rows = packed$counts[groups],
         queried_rows = sum(as.double(packed$counts)),
         stored_all_vectors = FALSE, candidate_and_output_bytes = budget,

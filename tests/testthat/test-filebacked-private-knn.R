@@ -266,3 +266,29 @@ test_that("private bounded KNN preserves ties and self exclusion", {
         expect_equal(gpu$distances, cpu$distances)
     }
 })
+
+test_that("CAGRA routing retries a skewed partition under the same cap", {
+    scratch <- tempfile("cagra-routing-")
+    dir.create(scratch)
+    on.exit(unlink(scratch, recursive = TRUE))
+    file <- file.path(scratch, "points.f32")
+    n <- 1199L
+    writeBin(as.numeric(seq_len(n)), file, size = 4L, endian = "little")
+    source <- list(path = file, nrow = n, ncol = 1L, format = "f32")
+    testthat::local_mocked_bindings(
+        fast_kmeans = function(x, centers, ...) {
+            points <- if (centers == 6L) c(0, 200, 1000, 1100, 1250, 1400)
+                else seq(1, n, length.out = centers)
+            list(centers = matrix(points, ncol = 1L))
+        },
+        .package = "faissR")
+    selected <- faissR:::cagra_spatial_pack(source, scratch, capacity = 320L,
+        workers = 1L, minimum = 2L, maximum = 4L, margin = .30, seed = 42L,
+        host_limit = 128 * 1024^2, store_vectors = FALSE)
+    expect_identical(selected$routing_attempts, c(6L, 9L))
+    primary <- seq_len(length(selected$counts) / 2)
+    expect_lte(max(selected$counts[primary]), 320L)
+    ids <- lapply(selected$ids[primary], readBin, what = integer(),
+        n = n, size = 4L, endian = "little")
+    expect_identical(sort(unlist(ids)), seq_len(n))
+})
