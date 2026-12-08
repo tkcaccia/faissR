@@ -327,7 +327,9 @@ typedef SEXP (*faissR_posting_distant_rows_v1_fun)(SEXP arguments);
 /* Private file-backed construction of physical posting lists. */
 typedef SEXP (*faissR_posting_build_v1_fun)(SEXP arguments);
 
-/* Private bounded reader for file-backed KNN result rows. */
+/* Private bounded reader for file-backed KNN result rows. Index files
+ * ending in .u64 contain uint64 IDs; other files use uint32 IDs. Wide
+ * results return IDs as exact doubles. Distances on disk are float32. */
 typedef SEXP (*faissR_knn_rows_read_v1_fun)(SEXP arguments);
 
 /* Private reorder of posting-grouped KNN files into source-row order. */

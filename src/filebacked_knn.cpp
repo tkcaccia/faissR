@@ -2277,6 +2277,77 @@ List posting_build_impl(List spec, NumericMatrix centers_r,
   );
 }
 
+template <typename Value>
+std::vector<Value> knn_read_file_rows(const std::string& path,
+    std::uint64_t total_items, std::uint64_t first_item, std::uint64_t items,
+    const char* size_error) {
+  const auto expected = posting_checked_product(total_items, sizeof(Value));
+  const auto offset = posting_checked_product(first_item, sizeof(Value));
+  const auto bytes = posting_checked_product(items, sizeof(Value));
+  if (offset > static_cast<std::uint64_t>(
+        std::numeric_limits<std::streamoff>::max()) ||
+      bytes > static_cast<std::uint64_t>(
+        std::numeric_limits<std::streamsize>::max()) ||
+      bytes > std::numeric_limits<std::size_t>::max()) {
+    Rcpp::stop("Massive KNN file range exceeds stream or address limits.");
+  }
+  std::error_code error;
+  if (std::filesystem::file_size(path, error) != expected || error) {
+    Rcpp::stop(size_error);
+  }
+  std::ifstream stream(path, std::ios::binary);
+  stream.seekg(static_cast<std::streamoff>(offset));
+  std::vector<Value> result(items);
+  stream.read(reinterpret_cast<char*>(result.data()),
+              static_cast<std::streamsize>(bytes));
+  if (!stream) Rcpp::stop("Cannot read massive KNN row range.");
+  return result;
+}
+
+template <typename Id, int OutputType>
+List knn_read_bounded_rows(const std::string& indices_path,
+    const std::string& distances_path, std::uint64_t rows,
+    std::uint64_t references, std::uint64_t first, int count, int k,
+    double max_bytes) {
+  const auto items = posting_checked_product(count, k);
+  constexpr auto item_bytes = sizeof(Id) + sizeof(float) +
+    sizeof(double) + sizeof(typename Rcpp::traits::storage_type<
+      OutputType>::type);
+  if (!std::isfinite(max_bytes) || max_bytes <= 0 ||
+      items > static_cast<std::uint64_t>(R_XLEN_T_MAX) ||
+      static_cast<double>(items) * item_bytes > max_bytes) {
+    Rcpp::stop("Massive KNN row read exceeds its byte limit.");
+  }
+  const auto total = posting_checked_product(rows, k);
+  const auto first_item = posting_checked_product(first - 1, k);
+  const auto ids = knn_read_file_rows<Id>(indices_path,
+    total, first_item, items, "Massive KNN index file size mismatch.");
+  const auto values = knn_read_file_rows<float>(distances_path,
+    total, first_item, items, "Massive KNN distance file size mismatch.");
+  Rcpp::Matrix<OutputType> indices(count, k);
+  Rcpp::NumericMatrix distances(count, k);
+  for (int row = 0; row < count; ++row) {
+    for (int col = 0; col < k; ++col) {
+      const auto position = static_cast<std::size_t>(row) * k + col;
+      const auto id = ids[position];
+      const auto distance = values[position];
+      if (id < 1 || id > references ||
+          !std::isfinite(distance) || distance < 0) {
+        Rcpp::stop("Massive KNN row contains invalid values.");
+      }
+      indices(row, col) =
+        static_cast<typename Rcpp::traits::storage_type<OutputType>::type>(id);
+      distances(row, col) = distance;
+    }
+  }
+  return List::create(
+    Rcpp::Named("indices") = indices,
+    Rcpp::Named("distances") = distances,
+    Rcpp::Named("provider") = "faissR",
+    Rcpp::Named("backend_used") = "faissr_cpu_knn_rows_read",
+    Rcpp::Named("method") = "bounded_file_rows");
+}
+
 List knn_rows_read_impl(List args) {
   posting_require_little_endian();
   const std::string indices_path = args["indices_path"];
@@ -2290,69 +2361,24 @@ List knn_rows_read_impl(List args) {
   const int k = Rcpp::as<int>(args["k"]);
   const int count = Rcpp::as<int>(args["count"]);
   const double max_bytes = Rcpp::as<double>(args["max_bytes"]);
+  const bool wide_ids = std::filesystem::path(indices_path).extension() ==
+    ".u64";
   if (rows < 1 || references < 1 ||
-      references > static_cast<std::uint64_t>(INT_MAX) ||
+      (!wide_ids && references > std::numeric_limits<std::uint32_t>::max()) ||
       k < 1 || count < 1 || first < 1 || first > rows ||
       static_cast<std::uint64_t>(count) > rows - first + 1) {
     Rcpp::stop("Invalid massive KNN row range or dimensions.");
   }
-  const auto items = posting_checked_product(count, k);
-  if (!std::isfinite(max_bytes) || max_bytes <= 0 ||
-      items > static_cast<std::uint64_t>(std::floor(max_bytes / 20))) {
-    Rcpp::stop("Massive KNN row read exceeds its byte limit.");
+  if (wide_ids) {
+    return knn_read_bounded_rows<std::uint64_t, REALSXP>(indices_path,
+      distances_path, rows, references, first, count, k, max_bytes);
   }
-  const auto expected = posting_checked_product(
-    posting_checked_product(rows, k), 4);
-  const auto offset = posting_checked_product(
-    posting_checked_product(first - 1, k), 4);
-  if (offset > static_cast<std::uint64_t>(
-      std::numeric_limits<std::streamoff>::max())) {
-    Rcpp::stop("Massive KNN file offset exceeds stream limits.");
+  if (references > INT_MAX) {
+    return knn_read_bounded_rows<std::uint32_t, REALSXP>(indices_path,
+      distances_path, rows, references, first, count, k, max_bytes);
   }
-  std::error_code error;
-  const auto index_size = std::filesystem::file_size(
-    indices_path, error);
-  if (error || index_size != expected) {
-    Rcpp::stop("Massive KNN index file size mismatch.");
-  }
-  const auto distance_size = std::filesystem::file_size(
-    distances_path, error);
-  if (error || distance_size != expected) {
-    Rcpp::stop("Massive KNN distance file size mismatch.");
-  }
-  std::ifstream indices_stream(indices_path, std::ios::binary);
-  std::ifstream distances_stream(distances_path, std::ios::binary);
-  indices_stream.seekg(static_cast<std::streamoff>(offset));
-  distances_stream.seekg(static_cast<std::streamoff>(offset));
-  std::vector<std::uint32_t> ids(items);
-  std::vector<float> values(items);
-  const auto bytes = static_cast<std::streamsize>(items * 4);
-  indices_stream.read(reinterpret_cast<char*>(ids.data()), bytes);
-  distances_stream.read(reinterpret_cast<char*>(values.data()), bytes);
-  if (!indices_stream || !distances_stream) {
-    Rcpp::stop("Cannot read massive KNN row range.");
-  }
-  Rcpp::IntegerMatrix indices(count, k);
-  Rcpp::NumericMatrix distances(count, k);
-  for (int row = 0; row < count; ++row) {
-    for (int col = 0; col < k; ++col) {
-      const auto position = static_cast<std::size_t>(row) * k + col;
-      const auto id = ids[position];
-      const auto distance = values[position];
-      if (id < 1 || id > references ||
-          !std::isfinite(distance) || distance < 0) {
-        Rcpp::stop("Massive KNN row contains invalid values.");
-      }
-      indices(row, col) = static_cast<int>(id);
-      distances(row, col) = distance;
-    }
-  }
-  return List::create(
-    Rcpp::Named("indices") = indices,
-    Rcpp::Named("distances") = distances,
-    Rcpp::Named("provider") = "faissR",
-    Rcpp::Named("backend_used") = "faissr_cpu_knn_rows_read",
-    Rcpp::Named("method") = "bounded_file_rows");
+  return knn_read_bounded_rows<std::uint32_t, INTSXP>(indices_path,
+    distances_path, rows, references, first, count, k, max_bytes);
 }
 
 
