@@ -95,15 +95,14 @@ cagra_file_spatial_default <- function(source, k, output, target, workers,
 
 cagra_file_spatial <- function(source, k, output, target, workers,
         host_limit, device_limit, minimum = 1L, maximum = 4L,
-        margin = 0.30, seed = 42L, partition_limit = source$nrow,
-        allow_decline = FALSE) {
+        margin = 0.30, seed = 42L, allow_decline = FALSE) {
     decline <- function(reason, message) {
         if (allow_decline) return(list(reason = reason))
         stop(message, call. = FALSE)
     }
     stopifnot(file_cagra_compact_supported_cpp(), !file.exists(output),
         k <= 1023, minimum >= 1, maximum >= minimum, maximum <= 4,
-        partition_limit >= 1, dir.exists(dirname(output)))
+        dir.exists(dirname(output)))
     scratch <- tempfile("cagra-spatial-", dirname(output))
     if (!dir.create(scratch)) stop("Cannot create spatial CAGRA scratch.")
     on.exit(unlink(scratch, recursive = TRUE), add = TRUE)
@@ -116,7 +115,7 @@ cagra_file_spatial <- function(source, k, output, target, workers,
     if (free < minimum_disk) return(decline("spatial_scratch_exceeds_ssd",
         "Insufficient SSD space for routed candidates and graph output."))
     settings <- cagra_spatial_plan(source, k, target, workers,
-        host_limit, device_limit, partition_limit)
+        host_limit, device_limit)
     if (1.5 * as.double(source$nrow) / settings$capacity > 128L)
         return(decline("spatial_partition_count_exceeds_limit",
             "Spatial CAGRA needs more partitions than the merge fan-in allows."))
@@ -194,19 +193,19 @@ cagra_file_spatial <- function(source, k, output, target, workers,
 }
 
 cagra_spatial_plan <- function(source, k, target, workers, host_limit,
-        device_limit, partition_limit) {
+        device_limit) {
     params <- getOption("faissR.cuvs_cagra_compact_profile") %||%
         compact_cagra_auto_profile(source$nrow, source$ncol, k, target)
     batch <- compact_cagra_raw_batch(source$nrow, source$ncol, k,
         params, host_limit, device_limit)
     reserve <- compact_reference_graph_reserve(source$nrow, k, batch, batch) +
-        8 * min(as.double(source$nrow), partition_limit) + 64 * 1024^2
+        8 * as.double(source$nrow) + 64 * 1024^2
     layout <- cagra_plan_compact_reference_waves(source, k,
         list(batch_rows = batch, memory_limit_bytes = device_limit),
-        host_limit - reserve, workers, batch, shard_rows_cap = partition_limit,
+        host_limit - reserve, workers, batch,
         bounded_rerank = TRUE, retain_multiple_shards = TRUE)
     list(rows = source$nrow, columns = source$ncol, k = k, batch = batch,
-        capacity = as.integer(min(partition_limit, max(layout$shard_rows))),
+        capacity = as.integer(max(layout$shard_rows)),
         workers = workers, host_limit = host_limit - reserve, layout = layout,
         minimum_rows = 2L * if (length(params) == 5L) params[[4L]] else
             max(128L, 2L * k + 1L),
