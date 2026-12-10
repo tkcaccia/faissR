@@ -12,10 +12,6 @@ List cuda_nn_impl(NumericMatrix data,
                   NumericMatrix points,
                   int k,
                   bool square);
-List cuda_nn_float32_impl(SEXP data,
-                          SEXP points,
-                          int k,
-                          bool square);
 List cuda_nn_float32_gpu_impl(SEXP data,
                               SEXP points,
                               int k,
@@ -92,14 +88,6 @@ List nn_cuda_cpp(NumericMatrix data,
                  int k,
                  bool square) {
   return cuda_nn_impl(data, points, k, square);
-}
-
-// [[Rcpp::export]]
-List nn_cuda_float32_cpp(SEXP data,
-                         SEXP points,
-                         int k,
-                         bool square) {
-  return cuda_nn_float32_impl(data, points, k, square);
 }
 
 // [[Rcpp::export]]

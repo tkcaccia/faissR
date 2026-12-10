@@ -6449,16 +6449,6 @@ normalize_hnsw_target_recall <- function(target_recall) {
     allowed[[match[[1L]]]]
 }
 
-stop_cuda_hnsw_unavailable <- function() {
-    stop(
-        "CUDA `method = \"hnsw\"` requires RAPIDS cuVS HNSW support. ",
-        "Install faissR with RAPIDS cuVS headers and libraries visible ",
-        "so `cuda_cuvs_hnsw` can build a CAGRA seed graph and convert it ",
-        "with `cuvsHnswFromCagraWithDataset`.",
-        call. = FALSE
-    )
-}
-
 resolve_public_nn_backend <- function(
     backend,
     method,
@@ -6649,24 +6639,6 @@ select_cuvs_auto_backend <- function(
     route$selected_backend
 }
 
-native_nsg_option_int <- function(
-    name,
-    default,
-    min_value = 1L,
-    max_value = .Machine$integer.max
-) {
-    value <- faissr_option(name, NULL)
-    value <- if (is.null(value)) {
-        default
-    } else {
-        faissr_quiet_warning(as.integer(value))
-    }
-    if (length(value) != 1L || is.na(value) || !is.finite(value)) {
-        value <- default
-    }
-    as.integer(max(min_value, min(max_value, value)))
-}
-
 select_cpu_auto_backend <- function(
     self_query,
     n,
@@ -6701,139 +6673,6 @@ cpu_auto_faiss_flat_work_threshold <- function() {
         value <- 5e7
     }
     value
-}
-
-cpu_auto_metric_faiss_flat_backend <- function(metric) {
-    metric <- normalize_nn_metric(metric)
-    switch(
-        metric,
-        cosine = "faiss_flat_cosine",
-        correlation = "faiss_flat_correlation",
-        inner_product = "faiss_flat_ip",
-        NA_character_
-    )
-}
-
-public_nn_cpu_route_supported <- function(method, metric) {
-    method <- normalize_nn_method(method)
-    metric <- normalize_nn_metric(metric)
-    all_metrics <- metric %in% nn_metric_labels()
-    euclidean <- identical(metric, "euclidean")
-    non_ip_metric <- metric %in% c("euclidean", "cosine", "correlation")
-    switch(
-        method,
-        auto = TRUE,
-        exact = all_metrics,
-        bruteforce = all_metrics,
-        flat = all_metrics,
-        grid = non_ip_metric,
-        hnsw = all_metrics,
-        ivf = all_metrics,
-        ivfpq = all_metrics,
-        vamana = all_metrics,
-        nsg = all_metrics,
-        nndescent = all_metrics,
-        ivfpq_fastscan = metric %in%
-            c("euclidean", "cosine", "correlation", "inner_product"),
-        cagra = FALSE,
-        FALSE
-    )
-}
-
-public_nn_cuda_route_available <- function(
-    method, metric,
-    cuda_available_value = cuda_available(),
-    cuvs_available_value = cuvs_available(),
-    faiss_gpu_available_value = faiss_gpu_available()
-) {
-    method <- normalize_nn_method(method)
-    metric <- normalize_nn_metric(metric)
-    if (identical(method, "auto")) {
-        return(isTRUE(
-            nn_cuda_auto_runtime_available(
-                metric,
-                cuda_available_value = cuda_available_value,
-                cuvs_available_value = cuvs_available_value,
-                faiss_gpu_available_value = faiss_gpu_available_value
-            )$available
-        ))
-    }
-    if (identical(method, "nsg")) {
-        return(isTRUE(cuda_available_value))
-    }
-    if (identical(method, "vamana")) {
-        return(isTRUE(cuda_available_value))
-    }
-    if (identical(method, "ivfpq_fastscan")) {
-        return(
-            metric %in%
-                c("euclidean", "cosine", "correlation", "inner_product") &&
-                isTRUE(cuvs_available_value)
-        )
-    }
-    if (identical(metric, "inner_product")) {
-        return(public_nn_cuda_inner_product_available(
-            method, cuvs_available_value, faiss_gpu_available_value
-        ))
-    }
-    if (identical(method, "hnsw")) {
-        return(isTRUE(cuvs_available_value))
-    }
-    if (metric %in% c("cosine", "correlation")) {
-        return(public_nn_cuda_normalized_available(
-            method, cuda_available_value, cuvs_available_value,
-            faiss_gpu_available_value
-        ))
-    }
-    public_nn_cuda_euclidean_available(
-        method, cuda_available_value, cuvs_available_value,
-        faiss_gpu_available_value
-    )
-}
-
-public_nn_cuda_euclidean_available <- function(method, cuda, cuvs, faiss_gpu) {
-    switch(
-        method,
-        exact = isTRUE(faiss_gpu) || isTRUE(cuvs) || isTRUE(cuda),
-        bruteforce = isTRUE(faiss_gpu) || isTRUE(cuvs) || isTRUE(cuda),
-        flat = isTRUE(faiss_gpu),
-        grid = isTRUE(cuda),
-        hnsw = isTRUE(cuvs),
-        ivf = isTRUE(faiss_gpu),
-        ivfpq = isTRUE(faiss_gpu),
-        ivfpq_fastscan = isTRUE(cuvs),
-        nndescent = isTRUE(cuvs),
-        cagra = cuda_cagra_route_available(
-            faiss_gpu_available_value = faiss_gpu,
-            cuvs_available_value = cuvs
-        ),
-        FALSE
-    )
-}
-
-public_nn_cuda_inner_product_available <- function(method, cuvs, faiss_gpu) {
-    if (identical(method, "nndescent")) return(FALSE)
-    if (identical(method, "cagra")) {
-        return(cuda_cagra_route_available(faiss_gpu, cuvs))
-    }
-    if (identical(method, "hnsw")) return(isTRUE(cuvs))
-    if (method %in% c("exact", "bruteforce")) {
-        return(isTRUE(faiss_gpu) || isTRUE(cuvs))
-    }
-    method %in% c("flat", "ivf", "ivfpq", "vamana") && isTRUE(faiss_gpu)
-}
-
-public_nn_cuda_normalized_available <- function(method, cuda, cuvs, faiss_gpu) {
-    if (method %in% c("exact", "bruteforce")) {
-        return(isTRUE(faiss_gpu) || isTRUE(cuvs))
-    }
-    if (method %in% c("flat", "ivf", "ivfpq")) return(isTRUE(faiss_gpu))
-    if (identical(method, "grid")) return(isTRUE(cuda))
-    if (method %in% c("hnsw", "nndescent")) return(isTRUE(cuvs))
-    if (identical(method, "cagra")) {
-        return(cuda_cagra_route_available(faiss_gpu, cuvs))
-    }
-    FALSE
 }
 
 select_cpu_approx_backend <- function(n, p, k) {
@@ -8531,15 +8370,6 @@ cuda_nsg_params <- function(
     )
 }
 
-nsg_pair_score <- function(data, i, j, metric = "euclidean") {
-    xi <- data[i, , drop = TRUE]
-    xj <- data[j, , drop = TRUE]
-    if (identical(metric, "inner_product")) {
-        return(-sum(xi * xj))
-    }
-    sqrt(sum((xi - xj)^2))
-}
-
 candidate_graph_hnsw_seed_knn <- function(
     data,
     k,
@@ -8990,31 +8820,6 @@ attach_knn_recall_subset <- function(result, data, k, exclude_self, seed) {
     result
 }
 
-should_use_nndescent_self_knn <- function(
-    backend,
-    self_query,
-    n,
-    p,
-    k,
-    exclude_self,
-    work_size
-) {
-    if (!identical(backend, "cpu_nndescent")) {
-        return(FALSE)
-    }
-    if (!isTRUE(self_query)) {
-        return(FALSE)
-    }
-    if (n < 10000L || k < 10L || p < 2L) {
-        return(FALSE)
-    }
-    if (work_size < 5e8) {
-        return(FALSE)
-    }
-    nonself_k <- if (isTRUE(exclude_self)) k else k - 1L
-    nonself_k >= 1L
-}
-
 cpu_nndescent_prefer_faiss <- function() {
     isTRUE(faissr_option("cpu_nndescent_prefer_faiss", FALSE)) &&
         isTRUE(faiss_available())
@@ -9278,24 +9083,6 @@ nndescent_pool_size <- function(
             metric = metric,
             target_recall = target_recall
         )$pool_size
-    )
-}
-
-nndescent_iterations <- function(
-    n,
-    k,
-    p = NA_integer_,
-    metric = "euclidean",
-    target_recall = 0.99
-) {
-    as.integer(
-        cpu_nndescent_params(
-            n,
-            k,
-            p = p,
-            metric = metric,
-            target_recall = target_recall
-        )$n_iters
     )
 }
 
@@ -10410,19 +10197,7 @@ faiss_option_int <- function(
     as.integer(max(min_value, min(max_value, value)))
 }
 
-faiss_pq_default_m <- function(p) {
-    p <- as.integer(p)
-    candidates <- seq.int(min(p, 96L), 1L, by = -1L)
-    candidates <- candidates[p %% candidates == 0L]
-    if (length(candidates) == 0L) {
-        return(1L)
-    }
-    as.integer(candidates[[1L]])
-}
-
 faiss_cpu_ivfpq_min_training_rows <- function() 624L
-
-faiss_cpu_ivfpq_8bit_training_rows <- function() 9984L
 
 validate_faiss_cpu_ivfpq_training_size <- function(n) {
     n <- faissr_quiet_warning(as.integer(n))
@@ -10591,37 +10366,6 @@ faiss_nndescent_params <- function(k) {
             "faiss_nndescent_search_l"
         ))
     )
-}
-
-cuvs_option_int <- function(
-    name,
-    default,
-    min_value = 1L,
-    max_value = .Machine$integer.max
-) {
-    value <- faissr_option(paste0("cuvs_", name), NULL)
-    value <- if (is.null(value)) {
-        default
-    } else {
-        faissr_quiet_warning(as.integer(value))
-    }
-    if (length(value) != 1L || is.na(value) || !is.finite(value)) {
-        value <- default
-    }
-    as.integer(max(min_value, min(max_value, value)))
-}
-
-cuvs_requested_option_int <- function(name, default) {
-    value <- faissr_option(paste0("cuvs_", name), NULL)
-    value <- if (is.null(value)) {
-        default
-    } else {
-        faissr_quiet_warning(as.integer(value))
-    }
-    if (length(value) != 1L || is.na(value) || !is.finite(value)) {
-        value <- default
-    }
-    as.integer(value)
 }
 
 cuvs_cagra_params <- function(
@@ -11101,10 +10845,6 @@ cuvs_nndescent_threshold <- function() {
     as.integer(max(2L, value))
 }
 
-cuvs_should_use_nndescent <- function(self_query, n) {
-    isTRUE(self_query) && as.integer(n) >= cuvs_nndescent_threshold()
-}
-
 require_cuvs_backend <- function(label = "cuVS") {
     if (isTRUE(cuvs_available())) {
         return(invisible(TRUE))
@@ -11124,38 +10864,6 @@ require_cuvs_backend <- function(label = "cuVS") {
         "`CUVS_HOME` pointing to a RAPIDS cuVS installation.",
         call. = FALSE
     )
-}
-
-ivf_self_knn <- function(
-    data,
-    k,
-    backend = "cpu_ivf",
-    seed = 4L,
-    n_threads = NULL
-) {
-    n <- nrow(data)
-    k <- as.integer(k)
-    if (length(k) != 1L || is.na(k) || !is.finite(k) || k < 1L || k >= n) {
-        stop("`k` must be in [1, nrow(data) - 1].", call. = FALSE)
-    }
-    n_threads <- normalize_nn_threads(n_threads)
-    params <- ivf_self_params(n, k)
-    out <- ivf_self_knn_cpp(
-        data, k, params$nlist, params$nprobe, as.integer(seed), TRUE,
-        as.integer(max(1L, min(8L, n_threads)))
-    )
-    attr(out, "approximation") <- list(
-        strategy = if (identical(backend, "cpu_faiss_ivf")) {
-            "faiss_style_ivf_flat_native"
-        } else {
-            "ivf_flat_native"
-        },
-        backend = backend,
-        nlist = as.integer(out$nlist),
-        nprobe = as.integer(out$nprobe),
-        seed = as.integer(seed)
-    )
-    out
 }
 
 ivf_self_params <- function(n, k) {
@@ -11903,37 +11611,6 @@ print.faissR_gpu_knn <- function(x, ...) {
         min_recall_at_k = if (length(recall)) min(recall) else NA_real_,
         stringsAsFactors = FALSE
     )
-}
-
-drop_self_knn_result <- function(raw, k) {
-    indices <- raw$indices
-    distances <- raw$distances
-    if (!is.matrix(indices)) {
-        indices <- as.matrix(indices)
-    }
-    if (!is.matrix(distances)) {
-        distances <- as.matrix(distances)
-    }
-    if (!is.integer(indices)) {
-        storage.mode(indices) <- "integer"
-    }
-    if (!identical(typeof(distances), "double")) {
-        storage.mode(distances) <- "double"
-    }
-    keep <- matrix(1L, nrow(indices), k)
-    keep_dist <- matrix(0, nrow(indices), k)
-    for (i in seq_len(nrow(indices))) {
-        row_keep <- which(
-            indices[i, ] != i | distances[i, ] > sqrt(.Machine$double.eps)
-        )
-        if (length(row_keep) < k) {
-            row_keep <- seq_len(ncol(indices))
-        }
-        row_keep <- row_keep[seq_len(k)]
-        keep[i, ] <- indices[i, row_keep]
-        keep_dist[i, ] <- distances[i, row_keep]
-    }
-    list(indices = keep, distances = keep_dist)
 }
 
 #' @export

@@ -34,15 +34,6 @@ int faissr_cuda_knn(const double* data,
                         int square,
                         int* out_indices,
                         double* out_distances);
-int faissr_cuda_knn_float(const float* data,
-                              const float* points,
-                              int n_data,
-                              int n_points,
-                              int n_features,
-                              int k,
-                              int square,
-                              int* out_indices,
-                              double* out_distances);
 int faissr_cuda_knn_float_gpu(const float* data,
                                   const float* points,
                                   int n_data,
@@ -530,55 +521,6 @@ List cuda_nn_impl(NumericMatrix data,
   return List::create(
     Rcpp::Named("indices") = indices,
     Rcpp::Named("distances") = distances
-  );
-}
-
-List cuda_nn_float32_impl(SEXP data,
-                          SEXP points,
-                          int k,
-                          bool square) {
-  CudaMatrixViewF32 data_view = make_column_major_float32_view(data, "data");
-  const bool same_object = data == points;
-  CudaMatrixViewF32 points_view = same_object ?
-    CudaMatrixViewF32() :
-    make_column_major_float32_view(points, "points");
-  if (same_object) {
-    points_view.nrow = data_view.nrow;
-    points_view.ncol = data_view.ncol;
-    points_view.data = data_view.data;
-    points_view.layout = data_view.layout;
-  }
-  if (data_view.ncol != points_view.ncol) {
-    Rcpp::stop("data and points must have the same number of columns");
-  }
-  if (k < 1 || k > data_view.nrow) Rcpp::stop("k must be in [1, nrow(data)]");
-  if (k > kMaxCudaK) Rcpp::stop("CUDA backend currently supports k <= %d", kMaxCudaK);
-  if (!faissr_cuda_available()) Rcpp::stop("No CUDA device is available.");
-
-  IntegerMatrix indices(points_view.nrow, k);
-  NumericMatrix distances(points_view.nrow, k);
-  const int status = faissr_cuda_knn_float(
-    data_view.data,
-    points_view.data,
-    data_view.nrow,
-    points_view.nrow,
-    data_view.ncol,
-    k,
-    square ? 1 : 0,
-    indices.begin(),
-    distances.begin()
-  );
-  if (status != 0) {
-    Rcpp::stop("CUDA float32 KNN failed: %s", cuda_error_message());
-  }
-
-  return List::create(
-    Rcpp::Named("indices") = indices,
-    Rcpp::Named("distances") = distances,
-    Rcpp::Named("input_type") = "float32",
-    Rcpp::Named("input_layout") = data_view.layout,
-    Rcpp::Named("input_owns_data") = data_view.owns_data,
-    Rcpp::Named("float32_compatibility_conversion") = data_view.compatibility_conversion
   );
 }
 

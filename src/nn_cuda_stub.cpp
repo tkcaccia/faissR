@@ -21,13 +21,6 @@ List cuda_nn_impl(NumericMatrix,
   Rcpp::stop("CUDA GPU backend is available only when the package is built with CUDA support.");
 }
 
-List cuda_nn_float32_impl(SEXP,
-                          SEXP,
-                          int,
-                          bool) {
-  Rcpp::stop("CUDA GPU backend is available only when the package is built with CUDA support.");
-}
-
 List cuda_nn_float32_gpu_impl(SEXP,
                               SEXP,
                               int,

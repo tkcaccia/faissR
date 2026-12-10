@@ -204,32 +204,10 @@ file_cagra_spatial_io_cpp <- function(args) {
     .Call(`_faissR_file_cagra_spatial_io_cpp`, args)
 }
 
-inner_product_scores_float32_cpp <- function(data, points, indices, cores) {
-    .Call(`_faissR_inner_product_scores_float32_cpp`, data, points, indices,
-        cores)
-}
-
 nn_cpp <- function(data, points, k, method, square, sorted, p, parallel, cores,
     exclude_self) {
     .Call(`_faissR_nn_cpp`, data, points, k, method, square, sorted, p,
         parallel, cores, exclude_self)
-}
-
-nndescent_candidate_matrix_cpp <- function(indices, n_sources, n_neighbors) {
-    .Call(`_faissR_nndescent_candidate_matrix_cpp`, indices, n_sources,
-        n_neighbors)
-}
-
-nndescent_candidate_matrix_adaptive_cpp <- function(indices, flags, n_sources,
-    n_neighbors, use_reverse, active_only) {
-    .Call(`_faissR_nndescent_candidate_matrix_adaptive_cpp`, indices, flags,
-        n_sources, n_neighbors, use_reverse, active_only)
-}
-
-nndescent_candidate_matrix_adaptive_subset_cpp <- function(indices, flags,
-    n_sources, n_neighbors, use_reverse) {
-    .Call(`_faissR_nndescent_candidate_matrix_adaptive_subset_cpp`, indices,
-        flags, n_sources, n_neighbors, use_reverse)
 }
 
 graph_prune_candidate_graph_cpp <- function(data, seed_indices, r, alpha,
@@ -506,10 +484,6 @@ cuda_device_info_json_cpp <- function() {
 
 nn_cuda_cpp <- function(data, points, k, square) {
     .Call(`_faissR_nn_cuda_cpp`, data, points, k, square)
-}
-
-nn_cuda_float32_cpp <- function(data, points, k, square) {
-    .Call(`_faissR_nn_cuda_float32_cpp`, data, points, k, square)
 }
 
 nn_cuda_float32_gpu_cpp <- function(data, points, k, exclude_self, metric,

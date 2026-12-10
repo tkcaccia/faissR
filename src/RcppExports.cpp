@@ -561,20 +561,6 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// inner_product_scores_float32_cpp
-NumericMatrix inner_product_scores_float32_cpp(SEXP data, SEXP points, IntegerMatrix indices, int cores);
-RcppExport SEXP _faissR_inner_product_scores_float32_cpp(SEXP dataSEXP, SEXP pointsSEXP, SEXP indicesSEXP, SEXP coresSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< SEXP >::type data(dataSEXP);
-    Rcpp::traits::input_parameter< SEXP >::type points(pointsSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type indices(indicesSEXP);
-    Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(inner_product_scores_float32_cpp(data, points, indices, cores));
-    return rcpp_result_gen;
-END_RCPP
-}
 // nn_cpp
 List nn_cpp(NumericMatrix data, NumericMatrix points, int k, std::string method, bool square, bool sorted, double p, bool parallel, int cores, bool exclude_self);
 RcppExport SEXP _faissR_nn_cpp(SEXP dataSEXP, SEXP pointsSEXP, SEXP kSEXP, SEXP methodSEXP, SEXP squareSEXP, SEXP sortedSEXP, SEXP pSEXP, SEXP parallelSEXP, SEXP coresSEXP, SEXP exclude_selfSEXP) {
@@ -592,50 +578,6 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
     Rcpp::traits::input_parameter< bool >::type exclude_self(exclude_selfSEXP);
     rcpp_result_gen = Rcpp::wrap(nn_cpp(data, points, k, method, square, sorted, p, parallel, cores, exclude_self));
-    return rcpp_result_gen;
-END_RCPP
-}
-// nndescent_candidate_matrix_cpp
-IntegerMatrix nndescent_candidate_matrix_cpp(IntegerMatrix indices, int n_sources, int n_neighbors);
-RcppExport SEXP _faissR_nndescent_candidate_matrix_cpp(SEXP indicesSEXP, SEXP n_sourcesSEXP, SEXP n_neighborsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerMatrix >::type indices(indicesSEXP);
-    Rcpp::traits::input_parameter< int >::type n_sources(n_sourcesSEXP);
-    Rcpp::traits::input_parameter< int >::type n_neighbors(n_neighborsSEXP);
-    rcpp_result_gen = Rcpp::wrap(nndescent_candidate_matrix_cpp(indices, n_sources, n_neighbors));
-    return rcpp_result_gen;
-END_RCPP
-}
-// nndescent_candidate_matrix_adaptive_cpp
-IntegerMatrix nndescent_candidate_matrix_adaptive_cpp(IntegerMatrix indices, LogicalMatrix flags, int n_sources, int n_neighbors, bool use_reverse, bool active_only);
-RcppExport SEXP _faissR_nndescent_candidate_matrix_adaptive_cpp(SEXP indicesSEXP, SEXP flagsSEXP, SEXP n_sourcesSEXP, SEXP n_neighborsSEXP, SEXP use_reverseSEXP, SEXP active_onlySEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerMatrix >::type indices(indicesSEXP);
-    Rcpp::traits::input_parameter< LogicalMatrix >::type flags(flagsSEXP);
-    Rcpp::traits::input_parameter< int >::type n_sources(n_sourcesSEXP);
-    Rcpp::traits::input_parameter< int >::type n_neighbors(n_neighborsSEXP);
-    Rcpp::traits::input_parameter< bool >::type use_reverse(use_reverseSEXP);
-    Rcpp::traits::input_parameter< bool >::type active_only(active_onlySEXP);
-    rcpp_result_gen = Rcpp::wrap(nndescent_candidate_matrix_adaptive_cpp(indices, flags, n_sources, n_neighbors, use_reverse, active_only));
-    return rcpp_result_gen;
-END_RCPP
-}
-// nndescent_candidate_matrix_adaptive_subset_cpp
-List nndescent_candidate_matrix_adaptive_subset_cpp(IntegerMatrix indices, LogicalMatrix flags, int n_sources, int n_neighbors, bool use_reverse);
-RcppExport SEXP _faissR_nndescent_candidate_matrix_adaptive_subset_cpp(SEXP indicesSEXP, SEXP flagsSEXP, SEXP n_sourcesSEXP, SEXP n_neighborsSEXP, SEXP use_reverseSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerMatrix >::type indices(indicesSEXP);
-    Rcpp::traits::input_parameter< LogicalMatrix >::type flags(flagsSEXP);
-    Rcpp::traits::input_parameter< int >::type n_sources(n_sourcesSEXP);
-    Rcpp::traits::input_parameter< int >::type n_neighbors(n_neighborsSEXP);
-    Rcpp::traits::input_parameter< bool >::type use_reverse(use_reverseSEXP);
-    rcpp_result_gen = Rcpp::wrap(nndescent_candidate_matrix_adaptive_subset_cpp(indices, flags, n_sources, n_neighbors, use_reverse));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1352,20 +1294,6 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type k(kSEXP);
     Rcpp::traits::input_parameter< bool >::type square(squareSEXP);
     rcpp_result_gen = Rcpp::wrap(nn_cuda_cpp(data, points, k, square));
-    return rcpp_result_gen;
-END_RCPP
-}
-// nn_cuda_float32_cpp
-List nn_cuda_float32_cpp(SEXP data, SEXP points, int k, bool square);
-RcppExport SEXP _faissR_nn_cuda_float32_cpp(SEXP dataSEXP, SEXP pointsSEXP, SEXP kSEXP, SEXP squareSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< SEXP >::type data(dataSEXP);
-    Rcpp::traits::input_parameter< SEXP >::type points(pointsSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    Rcpp::traits::input_parameter< bool >::type square(squareSEXP);
-    rcpp_result_gen = Rcpp::wrap(nn_cuda_float32_cpp(data, points, k, square));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -2516,11 +2444,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_file_cagra_multi_search_cpp", (DL_FUNC) &_faissR_file_cagra_multi_search_cpp, 4},
     {"_faissR_file_cagra_multi_release_cpp", (DL_FUNC) &_faissR_file_cagra_multi_release_cpp, 1},
     {"_faissR_file_cagra_spatial_io_cpp", (DL_FUNC) &_faissR_file_cagra_spatial_io_cpp, 1},
-    {"_faissR_inner_product_scores_float32_cpp", (DL_FUNC) &_faissR_inner_product_scores_float32_cpp, 4},
     {"_faissR_nn_cpp", (DL_FUNC) &_faissR_nn_cpp, 10},
-    {"_faissR_nndescent_candidate_matrix_cpp", (DL_FUNC) &_faissR_nndescent_candidate_matrix_cpp, 3},
-    {"_faissR_nndescent_candidate_matrix_adaptive_cpp", (DL_FUNC) &_faissR_nndescent_candidate_matrix_adaptive_cpp, 6},
-    {"_faissR_nndescent_candidate_matrix_adaptive_subset_cpp", (DL_FUNC) &_faissR_nndescent_candidate_matrix_adaptive_subset_cpp, 5},
     {"_faissR_graph_prune_candidate_graph_cpp", (DL_FUNC) &_faissR_graph_prune_candidate_graph_cpp, 8},
     {"_faissR_graph_prune_candidate_graph_float32_cpp", (DL_FUNC) &_faissR_graph_prune_candidate_graph_float32_cpp, 8},
     {"_faissR_landmark_candidate_knn_cpp", (DL_FUNC) &_faissR_landmark_candidate_knn_cpp, 7},
@@ -2562,7 +2486,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_cuda_available_cpp", (DL_FUNC) &_faissR_cuda_available_cpp, 0},
     {"_faissR_cuda_device_info_json_cpp", (DL_FUNC) &_faissR_cuda_device_info_json_cpp, 0},
     {"_faissR_nn_cuda_cpp", (DL_FUNC) &_faissR_nn_cuda_cpp, 4},
-    {"_faissR_nn_cuda_float32_cpp", (DL_FUNC) &_faissR_nn_cuda_float32_cpp, 4},
     {"_faissR_nn_cuda_float32_gpu_cpp", (DL_FUNC) &_faissR_nn_cuda_float32_gpu_cpp, 7},
     {"_faissR_gpu_knn_to_host_cpp", (DL_FUNC) &_faissR_gpu_knn_to_host_cpp, 1},
     {"_faissR_row_candidate_knn_cuda_cpp", (DL_FUNC) &_faissR_row_candidate_knn_cuda_cpp, 5},
