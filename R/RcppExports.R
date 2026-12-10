@@ -120,6 +120,10 @@ project_embedding_affine_parallel_cpp <- function(reference_data, query_data,
         max_neighbors, ridge, max_extrapolation, n_threads)
 }
 
+duplicate_graph_repairs_cpp <- function(args) {
+    .Call(`_faissR_duplicate_graph_repairs_cpp`, args)
+}
+
 file_metal_cagra_build_cpp <- function(source_spec, k, memory_limit, target) {
     .Call(`_faissR_file_metal_cagra_build_cpp`, source_spec, k, memory_limit,
         target)

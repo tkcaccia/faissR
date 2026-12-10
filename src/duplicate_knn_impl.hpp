@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: MIT
+// This implementation uses the row readers in filebacked_knn.cpp.
+namespace {
+
+constexpr std::uint64_t duplicate_repair_fixed_overhead = 65536;
+
+struct DuplicateRepairGraph {
+  using Id = std::uint32_t;
+  std::uint64_t rows;
+  std::size_t width;
+  bool files;
+  std::ifstream id_file;
+  std::ifstream distance_file;
+  const int* integer_ids = nullptr;
+  const double* double_ids = nullptr;
+  const int* float_distances = nullptr;
+  const double* double_distances = nullptr;
+
+  static void validate_shape(SEXP matrix, std::uint64_t rows,
+                             std::size_t width) {
+    const SEXP dims = Rf_getAttrib(matrix, R_DimSymbol);
+    if (TYPEOF(dims) != INTSXP || XLENGTH(dims) != 2 ||
+        INTEGER(dims)[0] < 1 || INTEGER(dims)[1] < 1 ||
+        static_cast<std::uint64_t>(INTEGER(dims)[0]) != rows ||
+        static_cast<std::size_t>(INTEGER(dims)[1]) != width ||
+        static_cast<std::uint64_t>(XLENGTH(matrix)) != rows * width) {
+      Rcpp::stop("Duplicate repair graph does not match data rows and k");
+    }
+  }
+
+  void open(std::ifstream& stream, const std::string& path) const {
+    const auto maximum = static_cast<std::uint64_t>(
+        std::numeric_limits<std::streamoff>::max());
+    const std::uint64_t row_bytes = std::uint64_t(width) * sizeof(Id);
+    if (rows > maximum / row_bytes ||
+        !std::filesystem::is_regular_file(path) ||
+        std::filesystem::file_size(path) != rows * row_bytes) {
+      Rcpp::stop("Duplicate repair graph file has the wrong extent");
+    }
+    stream.open(path, std::ios::binary);
+    if (!stream) Rcpp::stop("Could not open duplicate repair graph file");
+  }
+
+  DuplicateRepairGraph(SEXP ids, SEXP distances, std::uint64_t n,
+                       std::size_t k)
+      : rows(n), width(k), files(TYPEOF(ids) == STRSXP) {
+    if (files) {
+      open(id_file, Rcpp::as<std::string>(ids));
+      open(distance_file, Rcpp::as<std::string>(distances));
+      return;
+    }
+    validate_shape(ids, rows, width);
+    if (TYPEOF(ids) == INTSXP) integer_ids = INTEGER(ids);
+    else if (TYPEOF(ids) == REALSXP) double_ids = REAL(ids);
+    else Rcpp::stop("Duplicate repair requires numeric neighbor IDs");
+    if (Rf_isS4(distances) && Rf_inherits(distances, "float32")) {
+      const Rcpp::S4 matrix(distances);
+      const SEXP payload = matrix.slot("Data");
+      validate_shape(payload, rows, width);
+      if (TYPEOF(payload) != INTSXP)
+        Rcpp::stop("Invalid float32 neighbor distances");
+      float_distances = INTEGER(payload);
+    } else {
+      validate_shape(distances, rows, width);
+      if (TYPEOF(distances) != REALSXP)
+        Rcpp::stop("Duplicate repair requires float32 or double distances");
+      double_distances = REAL(distances);
+    }
+  }
+
+  void distance_block(std::uint64_t count, float* buffer) {
+    if (!files) return;
+    distance_file.read(reinterpret_cast<char*>(buffer),
+        static_cast<std::streamsize>(count * width * sizeof(float)));
+    if (!distance_file) Rcpp::stop("Duplicate repair distance read failed");
+  }
+
+  bool zero_row(std::uint64_t row, std::size_t at, const float* block) const {
+    if (files) {
+      const float* distances = block + at * width;
+      return std::all_of(distances, distances + width,
+                         [](float value) { return value == 0.0f; });
+    }
+    for (std::size_t j = 0; j < width; ++j) {
+      const auto address = row + j * rows;
+      if (float_distances) {
+        float value;
+        std::memcpy(&value, float_distances + address, sizeof(value));
+        if (value != 0.0f) return false;
+      } else if (double_distances[address] != 0.0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void id_row(std::uint64_t row, std::vector<Id>& ids) {
+    if (files) {
+      id_file.seekg(static_cast<std::streamoff>(row * width * sizeof(Id)));
+      id_file.read(reinterpret_cast<char*>(ids.data()),
+                   static_cast<std::streamsize>(width * sizeof(Id)));
+      if (!id_file) Rcpp::stop("Duplicate repair neighbor ID read failed");
+    }
+    for (std::size_t j = 0; j < width; ++j) {
+      const auto address = row + j * rows;
+      const double id = files ? static_cast<double>(ids[j]) :
+        integer_ids ? static_cast<double>(integer_ids[address]) :
+                      double_ids[address];
+      if (!std::isfinite(id) || id < 1 || id > rows ||
+          id != std::floor(id) || id == row + 1) {
+        Rcpp::stop("Invalid self-KNN ID in duplicate repair candidate row");
+      }
+      ids[j] = static_cast<Id>(id);
+    }
+    std::sort(ids.begin(), ids.end());
+    if (std::adjacent_find(ids.begin(), ids.end()) != ids.end())
+      Rcpp::stop("Repeated self-KNN ID in duplicate repair candidate row");
+  }
+};
+
+template<class Value>
+struct DuplicateRepairQuery {
+  const Value* vector;
+  std::vector<Value> selected_vectors;
+  std::array<Candidate, 3> hits{};
+  std::size_t found = 0;
+};
+
+struct VerifiedDuplicateRow {
+  DuplicateRepairGraph::Id id = 0;
+  std::size_t group = 0;
+};
+
+template<class Value>
+void read_duplicate_repair_rows(std::ifstream& input, const BatchSource& source,
+    std::uint64_t first, std::uint64_t count, Value* output) {
+  if constexpr (std::is_same_v<Value, float>) {
+    read_batch_rows_into(input, source, first, count, output);
+  } else {
+    for (std::uint64_t row = 0; row < count; ++row) {
+      for (std::uint64_t col = 0; col < source.file.columns; ++col) {
+        const double value = source.data(source.file.first + first + row, col);
+        if (!std::isfinite(value))
+          Rcpp::stop("Duplicate repair source contains nonfinite values");
+        output[row * source.file.columns + col] = value;
+      }
+    }
+  }
+}
+
+template<class Value>
+bool same_duplicate_repair_bits(const Value* a, const Value* b,
+                                std::size_t columns) {
+  return std::memcmp(a, b, columns * sizeof(Value)) == 0;
+}
+
+template<class Value>
+double duplicate_repair_distance_key(const Value* left, const Value* right,
+    std::size_t columns, double cutoff) {
+  if constexpr (std::is_same_v<Value, float>) {
+    return bounded_l2(left, right, columns, cutoff);
+  } else {
+    const double squared_cutoff = cutoff * cutoff;
+    const bool can_prune = std::isnormal(squared_cutoff);
+    double sum = 0;
+    for (std::size_t first = 0; first < columns; first += 16) {
+      const auto end = std::min(first + 16, columns);
+      for (std::size_t column = first; column < end; ++column) {
+        const double delta = left[column] - right[column];
+        sum += delta * delta;
+      }
+      if (can_prune && sum > squared_cutoff)
+        return std::numeric_limits<double>::infinity();
+    }
+    // Ordinary resident values can use the squared-distance sum. Extreme
+    // doubles need a scaled norm when squaring overflowed or underflowed.
+    if (std::isfinite(sum) && sum >= std::numeric_limits<double>::min())
+      return std::sqrt(sum);
+    double norm = 0;
+    for (std::size_t column = 0; column < columns; ++column) {
+      norm = std::hypot(norm, left[column] - right[column]);
+      if (norm > cutoff) break;
+    }
+    return norm;
+  }
+}
+
+template<class Value>
+void consider_duplicate_repair_hit(DuplicateRepairQuery<Value>& query,
+    const Value* row, DuplicateRepairGraph::Id id, std::size_t columns,
+    std::size_t slots) {
+  const double cutoff = query.found < slots ?
+    std::numeric_limits<double>::infinity() : query.hits[slots - 1].first;
+  const double distance = duplicate_repair_distance_key(
+      query.vector, row, columns, cutoff);
+  if (!(distance > 0) || !std::isfinite(distance) || distance > cutoff) return;
+  const Candidate candidate(distance, id);
+  const auto end = query.hits.begin() + query.found;
+  const auto place = std::lower_bound(query.hits.begin(), end, candidate);
+  if (place == query.hits.begin() + slots) return;
+  for (std::size_t j = 0; j < query.found; ++j) {
+    if (query.hits[j].first == distance && std::equal(
+          row, row + columns, query.selected_vectors.data() + j * columns))
+      return;
+  }
+  const std::size_t position = place - query.hits.begin();
+  query.found = std::min(query.found + 1, slots);
+  for (std::size_t j = query.found - 1; j > position; --j) {
+    query.hits[j] = query.hits[j - 1];
+    const auto previous = query.selected_vectors.data() + (j - 1) * columns;
+    std::copy_n(previous, columns, query.selected_vectors.data() + j * columns);
+  }
+  query.hits[position] = candidate;
+  std::copy_n(row, columns, query.selected_vectors.data() + position * columns);
+}
+
+template<class Value>
+Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
+    DuplicateRepairGraph& graph, std::size_t slots, std::uint64_t max_bytes,
+    int workers) {
+  const auto columns = static_cast<std::size_t>(source.file.columns);
+  const std::uint64_t feature_bytes = columns * sizeof(Value);
+  const std::uint64_t distance_bytes = graph.width * sizeof(float);
+  const std::uint64_t row_overhead = 96 + 32 * slots;
+  const std::uint64_t group_overhead = 512 + (slots + 1) * feature_bytes;
+  const std::uint64_t base_bytes = duplicate_repair_fixed_overhead +
+    distance_bytes + 2 * feature_bytes;
+  if (max_bytes < base_bytes + feature_bytes + distance_bytes)
+    Rcpp::stop("Duplicate repair memory limit cannot hold one input block");
+  const auto target_block_bytes = std::min<std::uint64_t>(4 * 1024 * 1024,
+      (max_bytes - base_bytes) / 8);
+  const auto data_block_rows = std::min<std::uint64_t>(graph.rows,
+      std::max<std::uint64_t>(1, target_block_bytes / feature_bytes));
+  const auto distance_block_rows = std::min<std::uint64_t>(graph.rows,
+      std::max<std::uint64_t>(1, target_block_bytes / distance_bytes));
+  const std::uint64_t blocks = base_bytes + data_block_rows * feature_bytes +
+    distance_block_rows * distance_bytes;
+  if (blocks > max_bytes) Rcpp::stop("Duplicate repair memory limit exceeded");
+  const std::uint64_t memo_allowance = source.memory ? 0 :
+    std::min<std::uint64_t>(1024 * 1024, (max_bytes - blocks) / 32);
+  std::vector<VerifiedDuplicateRow> memo(
+      memo_allowance / sizeof(VerifiedDuplicateRow));
+  std::uint64_t used = blocks + memo.size() * sizeof(VerifiedDuplicateRow);
+  const auto charge = [&](std::uint64_t bytes) {
+    if (bytes > max_bytes - used)
+      Rcpp::stop("Duplicate repair patch exceeds its memory limit");
+    used += bytes;
+  };
+
+  std::ifstream input;
+  if (!source.memory) {
+    input.open(source.file.path, std::ios::binary);
+    if (!input) Rcpp::stop("Could not open duplicate repair source");
+  }
+  const auto read = [&](std::uint64_t first, std::uint64_t count, Value* out) {
+    read_duplicate_repair_rows(input, source, first, count, out);
+  };
+  const auto compare_bits = [columns](const std::vector<Value>& a,
+                                      const std::vector<Value>& b) {
+    return std::memcmp(a.data(), b.data(), columns * sizeof(Value)) < 0;
+  };
+  std::map<std::vector<Value>, std::size_t, decltype(compare_bits)>
+    unique(compare_bits);
+  std::vector<DuplicateRepairQuery<Value>> queries;
+  using RowGroup = std::pair<DuplicateRepairGraph::Id, std::size_t>;
+  std::vector<RowGroup> patches;
+  std::vector<Value> query(columns), neighbor(columns);
+  std::vector<float> distance_block(distance_block_rows * graph.width);
+  std::vector<DuplicateRepairGraph::Id> ids(graph.width);
+  // Repeated exact ties often reuse the same neighbor IDs. Remember only
+  // identities already proved against the original file, in a bounded cache.
+  const auto fetch = [&](DuplicateRepairGraph::Id id, Value* buffer) {
+    if (!memo.empty()) {
+      const auto& saved = memo[id % memo.size()];
+      if (saved.id == id) return queries[saved.group].vector;
+    }
+    read(id - 1, 1, buffer);
+    return static_cast<const Value*>(buffer);
+  };
+  std::uint64_t zero_rows = 0;
+  for (std::uint64_t first = 0; first < graph.rows;) {
+    Rcpp::checkUserInterrupt();
+    const auto count = std::min(distance_block_rows, graph.rows - first);
+    graph.distance_block(count, distance_block.data());
+    for (std::uint64_t at = 0; at < count; ++at) {
+      const auto row = first + at;
+      if (!graph.zero_row(row, at, distance_block.data())) continue;
+      ++zero_rows;
+      graph.id_row(row, ids);
+      const auto id = static_cast<DuplicateRepairGraph::Id>(row + 1);
+      const auto* stored = fetch(id, query.data());
+      if (stored != query.data()) std::copy_n(stored, columns, query.data());
+      const auto copies = std::all_of(ids.begin(), ids.end(), [&](auto id) {
+        return same_duplicate_repair_bits(query.data(), fetch(id, neighbor.data()),
+                                          columns);
+      });
+      if (!copies) continue;
+      auto found = unique.find(query);
+      if (found == unique.end()) {
+        charge(group_overhead);
+        found = unique.emplace(query, queries.size()).first;
+        queries.push_back({found->first.data(),
+                           std::vector<Value>(columns * slots)});
+      }
+      if (patches.size() == INT_MAX)
+        Rcpp::stop("Duplicate repair patch has too many rows");
+      charge(row_overhead);
+      patches.emplace_back(id, found->second);
+      if (!memo.empty()) {
+        for (auto linked : ids) memo[linked % memo.size()] = {linked, found->second};
+        memo[id % memo.size()] = {id, found->second};
+      }
+    }
+    first += count;
+  }
+  if (!queries.empty()) {
+    std::vector<Value> block(data_block_rows * columns);
+    std::size_t patch_cursor = 0;
+#ifdef _OPENMP
+    const int search_workers = static_cast<int>(std::min<std::size_t>(
+        {static_cast<std::size_t>(workers), queries.size(),
+         static_cast<std::size_t>(omp_get_max_threads()),
+         static_cast<std::size_t>(omp_get_thread_limit())}));
+#endif
+    for (std::uint64_t first = 0; first < graph.rows;) {
+      Rcpp::checkUserInterrupt();
+      const auto count = std::min(data_block_rows, graph.rows - first);
+      read(first, count, block.data());
+      // Skip duplicate-only islands as anchors. Advance over the sorted
+      // patch rows once per block without an N-row eligibility mask.
+      const auto patch_begin = patch_cursor;
+      while (patch_cursor < patches.size() &&
+             patches[patch_cursor].first <= first + count) ++patch_cursor;
+      constexpr std::int64_t query_tile = 256;
+      const auto n_queries = static_cast<std::int64_t>(queries.size());
+      for (std::int64_t start = 0; start < n_queries;) {
+        Rcpp::checkUserInterrupt();
+        const auto end = std::min(start + query_tile, n_queries);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(search_workers) if(search_workers > 1)
+#endif
+        for (std::int64_t g = start; g < end; ++g) {
+          auto ineligible = patch_begin;
+          for (std::uint64_t at = 0; at < count; ++at) {
+            const auto id = static_cast<DuplicateRepairGraph::Id>(first + at + 1);
+            if (ineligible < patch_cursor && patches[ineligible].first == id) {
+              ++ineligible;
+              continue;
+            }
+            consider_duplicate_repair_hit(queries[g], block.data() + at * columns,
+                id, columns, slots);
+          }
+        }
+        start = end;
+      }
+      first += count;
+    }
+  }
+  for (const auto& group : queries) {
+    if (group.found != slots)
+      return Rcpp::List::create(Rcpp::Named("insufficient_anchors") = true);
+  }
+  Rcpp::NumericVector rows(patches.size());
+  Rcpp::NumericMatrix new_ids(patches.size(), slots);
+  Rcpp::NumericMatrix new_distances(patches.size(), slots);
+  for (std::size_t i = 0; i < patches.size(); ++i) {
+    rows[i] = patches[i].first;
+    const auto& hits = queries[patches[i].second].hits;
+    for (std::size_t j = 0; j < slots; ++j) {
+      const double distance = std::is_same_v<Value, float> ?
+        std::sqrt(hits[j].first) : hits[j].first;
+      if (graph.files && (distance > std::numeric_limits<float>::max() ||
+                         static_cast<float>(distance) == 0.0f)) {
+        Rcpp::stop("Duplicate repair distance is outside float32 graph range");
+      }
+      new_ids(i, j) = hits[j].second;
+      new_distances(i, j) = distance;
+    }
+  }
+  return Rcpp::List::create(
+    Rcpp::Named("rows") = rows, Rcpp::Named("idx") = new_ids,
+    Rcpp::Named("dist") = new_distances,
+    Rcpp::Named("groups") = static_cast<double>(queries.size()),
+    Rcpp::Named("scanned_zero_rows") = static_cast<double>(zero_rows),
+    Rcpp::Named("search_passes") = static_cast<int>(!queries.empty()),
+    Rcpp::Named("search_backend") = "cpu_exact");
+}
+
+Rcpp::List duplicate_graph_repairs(Rcpp::List args) {
+  const Rcpp::List specification = args["source"];
+  Rcpp::List parent = specification;
+  auto format = Rcpp::as<std::string>(parent["format"]);
+  while (format == "view") {
+    parent = Rcpp::as<Rcpp::List>(parent["source"]);
+    format = Rcpp::as<std::string>(parent["format"]);
+  }
+  const SEXP ids = args["ids"];
+  const SEXP distances = args["distances"];
+  const bool file_graph = TYPEOF(ids) == STRSXP;
+  std::array<SEXP, 3> buffers{R_NilValue, R_NilValue, R_NilValue};
+  if (format == "memory") {
+    const SEXP data = parent["data"];
+    const bool floats = Rf_isS4(data) && Rf_inherits(data, "float32");
+    const SEXP values = floats ? R_do_slot(data, Rf_install("Data")) : data;
+    if (TYPEOF(values) != (floats ? INTSXP : REALSXP))
+      Rcpp::stop("Duplicate repair requires double or float32 data");
+    buffers[0] = values;
+  }
+  if (format != "memory" || file_graph) {
+    const std::uint16_t endian = 1u;
+    if (*reinterpret_cast<const unsigned char*>(&endian) != 1u) {
+      Rcpp::stop("File-backed duplicate repair requires little-endian input");
+    }
+  }
+  if (!file_graph) {
+    buffers[1] = ids;
+    buffers[2] = Rf_isS4(distances) && Rf_inherits(distances, "float32") ?
+      R_do_slot(distances, Rf_install("Data")) : distances;
+  }
+  const auto slots = positive_integer(args["slots"], "slots");
+  const auto width = positive_integer(args["k"], "k");
+  const auto workers = positive_integer(args["workers"], "workers");
+  auto memory = positive_integer(args["max_bytes"], "memory_limit");
+  // Accessing Rcpp matrices or their pointers may expand ALTREP storage.
+  // Reserve space before constructing either reader. Existing contiguous
+  // data and aliases do not require another copy.
+  for (auto buffer = buffers.begin(); buffer != buffers.end(); ++buffer) {
+    const SEXP values = *buffer;
+    const auto type = TYPEOF(values);
+    if ((type != INTSXP && type != REALSXP) || !ALTREP(values) ||
+        DATAPTR_OR_NULL(values) != nullptr ||
+        std::find(buffers.begin(), buffer, values) != buffer) continue;
+    const auto element_bytes = type == INTSXP ? sizeof(int) : sizeof(double);
+    const auto count = static_cast<std::uint64_t>(XLENGTH(values));
+    if (count > memory / element_bytes)
+      Rcpp::stop("Duplicate repair memory limit cannot materialize input buffers");
+    memory -= count * element_bytes;
+  }
+  const auto columns = positive_integer(parent["ncol"], "ncol");
+  const auto feature_width = TYPEOF(buffers[0]) == REALSXP ?
+    sizeof(double) : sizeof(float);
+  const auto minimum = duplicate_repair_fixed_overhead +
+    2 * width * sizeof(float) + 3 * columns * feature_width;
+  if (memory < minimum)
+    Rcpp::stop("Duplicate repair memory limit cannot hold one input block");
+  const auto source = batch_source(specification);
+  if (source.file.rows > file_knn_row_limit)
+    Rcpp::stop("Duplicate repair requires a source with uint32 row IDs");
+  if (slots > 3 || slots >= width || width >= source.file.rows ||
+      width > INT_MAX || workers > INT_MAX) {
+    Rcpp::stop("Duplicate repair requires k < nrow and one to three slots below k");
+  }
+  DuplicateRepairGraph graph(ids, distances, source.file.rows, width);
+  if (source.memory && !source.float32_data) {
+    return run_duplicate_graph_repairs<double>(source, graph, slots,
+        memory, static_cast<int>(workers));
+  }
+  return run_duplicate_graph_repairs<float>(source, graph, slots,
+      memory, static_cast<int>(workers));
+}
+
+}  // namespace

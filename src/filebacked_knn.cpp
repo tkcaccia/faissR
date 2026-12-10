@@ -1,6 +1,7 @@
 #include <Rcpp.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -10,10 +11,12 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -431,6 +434,13 @@ void cuda_candidates(faiss::Index& index,
 #endif
 
 }  // namespace
+
+#include "duplicate_knn_impl.hpp"
+
+// [[Rcpp::export(rng = false)]]
+Rcpp::List duplicate_graph_repairs_cpp(Rcpp::List args) {
+  return duplicate_graph_repairs(args);
+}
 
 extern "C" SEXP faissR_metal_file_ivf_plan_v1(SEXP source_spec,
     SEXP k_value, SEXP memory_limit_value) {

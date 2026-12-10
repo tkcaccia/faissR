@@ -323,6 +323,16 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// duplicate_graph_repairs_cpp
+Rcpp::List duplicate_graph_repairs_cpp(Rcpp::List args);
+RcppExport SEXP _faissR_duplicate_graph_repairs_cpp(SEXP argsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< Rcpp::List >::type args(argsSEXP);
+    rcpp_result_gen = Rcpp::wrap(duplicate_graph_repairs_cpp(args));
+    return rcpp_result_gen;
+END_RCPP
+}
 // file_metal_cagra_build_cpp
 Rcpp::List file_metal_cagra_build_cpp(SEXP source_spec, int k, double memory_limit, double target);
 RcppExport SEXP _faissR_file_metal_cagra_build_cpp(SEXP source_specSEXP, SEXP kSEXP, SEXP memory_limitSEXP, SEXP targetSEXP) {
@@ -2489,6 +2499,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_project_embedding_knn_cpp", (DL_FUNC) &_faissR_project_embedding_knn_cpp, 3},
     {"_faissR_project_embedding_affine_cpp", (DL_FUNC) &_faissR_project_embedding_affine_cpp, 8},
     {"_faissR_project_embedding_affine_parallel_cpp", (DL_FUNC) &_faissR_project_embedding_affine_parallel_cpp, 9},
+    {"_faissR_duplicate_graph_repairs_cpp", (DL_FUNC) &_faissR_duplicate_graph_repairs_cpp, 1},
     {"_faissR_file_metal_cagra_build_cpp", (DL_FUNC) &_faissR_file_metal_cagra_build_cpp, 4},
     {"_faissR_file_metal_cagra_search_cpp", (DL_FUNC) &_faissR_file_metal_cagra_search_cpp, 3},
     {"_faissR_file_metal_cagra_release_cpp", (DL_FUNC) &_faissR_file_metal_cagra_release_cpp, 1},
