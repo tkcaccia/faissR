@@ -6,7 +6,8 @@ cagra_spatial_pack <- function(source, scratch, capacity, workers,
         minimum, maximum, margin, seed, host_limit, store_vectors) {
     groups <- max(maximum + 1, ceiling(1.5 * source$nrow / capacity))
     if (groups > 128L) {
-        stop("Spatial CAGRA needs more partitions than the merge fan-in allows.")
+        stop(
+            "Spatial CAGRA needs more partitions than the merge fan-in allows.")
     }
     bytes_per_row <- 4 * (source$ncol * (1 + maximum) + 2 * maximum)
     batch <- as.integer(min(32768, floor(host_limit / (16 * bytes_per_row))))
@@ -108,7 +109,8 @@ cagra_file_spatial <- function(source, k, output, target, workers,
     on.exit(unlink(scratch, recursive = TRUE), add = TRUE)
     paths <- paste0(output, c(".indices.u32", ".distances.f32"))
     parts <- paste0(paths, ".part")
-    if (any(file.exists(c(paths, parts)))) stop("KNN graph output already exists.")
+    if (any(file.exists(c(paths, parts))))
+        stop("KNN graph output already exists.")
     on.exit(unlink(parts), add = TRUE)
     free <- cagra_spatial_io("space", path = scratch) - 2 * 1024^3
     minimum_disk <- as.double(source$nrow) * (8 + 16 * k)
@@ -116,9 +118,12 @@ cagra_file_spatial <- function(source, k, output, target, workers,
         "Insufficient SSD space for routed candidates and graph output."))
     settings <- cagra_spatial_plan(source, k, target, workers,
         host_limit, device_limit)
+    if (is.null(settings)) return(decline("spatial_routing_exceeds_ram",
+        "Insufficient host memory for routed CAGRA reserves."))
     if (1.5 * as.double(source$nrow) / settings$capacity > 128L)
         return(decline("spatial_partition_count_exceeds_limit",
-            "Spatial CAGRA needs more partitions than the merge fan-in allows."))
+            "Spatial CAGRA needs more partitions than the merge fan-in allows."
+        ))
     old <- options(faissR.cuvs_cagra_compact_profile = settings$profile,
         faissR.cuvs_cagra_compact_reference_cache = TRUE)
     on.exit(options(old), add = TRUE)
@@ -203,7 +208,9 @@ cagra_spatial_plan <- function(source, k, target, workers, host_limit,
     layout <- cagra_plan_compact_reference_waves(source, k,
         list(batch_rows = batch, memory_limit_bytes = device_limit),
         host_limit - reserve, workers, batch,
-        bounded_rerank = TRUE, retain_multiple_shards = TRUE)
+        bounded_rerank = TRUE, retain_multiple_shards = TRUE,
+        allow_decline = TRUE)
+    if (is.null(layout)) return(NULL)
     list(rows = source$nrow, columns = source$ncol, k = k, batch = batch,
         capacity = as.integer(max(layout$shard_rows)),
         workers = workers, host_limit = host_limit - reserve, layout = layout,

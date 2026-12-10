@@ -2368,17 +2368,19 @@ List knn_rows_read_impl(List args) {
     Rcpp::as<double>(args["n_reference"]), "n_reference");
   const auto first = posting_whole_number(
     Rcpp::as<double>(args["first_row"]), "first_row");
-  const int k = Rcpp::as<int>(args["k"]);
-  const int count = Rcpp::as<int>(args["count"]);
+  const auto width = positive_integer(args["k"], "k");
+  const auto requested = positive_integer(args["count"], "count");
   const double max_bytes = Rcpp::as<double>(args["max_bytes"]);
   const bool wide_ids = std::filesystem::path(indices_path).extension() ==
     ".u64";
   if (rows < 1 || references < 1 ||
       (!wide_ids && references > std::numeric_limits<std::uint32_t>::max()) ||
-      k < 1 || count < 1 || first < 1 || first > rows ||
-      static_cast<std::uint64_t>(count) > rows - first + 1) {
+      width > INT_MAX || requested > INT_MAX || first < 1 || first > rows ||
+      requested > rows - first + 1) {
     Rcpp::stop("Invalid massive KNN row range or dimensions.");
   }
+  const int k = static_cast<int>(width);
+  const int count = static_cast<int>(requested);
   if (wide_ids) {
     return knn_read_bounded_rows<std::uint64_t, REALSXP>(indices_path,
       distances_path, rows, references, first, count, k, max_bytes);

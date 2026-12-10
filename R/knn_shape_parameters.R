@@ -66,11 +66,13 @@ compact_cagra_shape_parameters <- function(n, p, k, target) {
             # Modest, bounded extrapolation above the largest measured shape.
             growth <- min(3, max(0, log2(n / 1e8)))
             anchor <- c(2 + as.integer(growth >= 2),
-                192 + 32 * floor(growth), 14 + floor(growth), 64 + 4 * floor(growth))
+                192 + 32 * floor(growth), 14 + floor(growth),
+                64 + 4 * floor(growth))
         }
         width <- max(1L, anchor[[1L]] - as.integer(target == .90))
         queue <- floor(anchor[[2L]] * c(.67, .84, 1)[[tier]] / 32) * 32
-        rounds <- max(c(5L, 6L, 7L)[[tier]], anchor[[3L]] - c(4L, 2L, 0L)[[tier]])
+        rounds <- max(c(5L, 6L, 7L)[[tier]],
+            anchor[[3L]] - c(4L, 2L, 0L)[[tier]])
         extra <- anchor[[4L]] - 30L
         candidates <- k + round(extra * c(.82, .94, 1)[[tier]])
     }

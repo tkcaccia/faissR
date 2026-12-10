@@ -234,7 +234,8 @@ metal_cagra_file <- function(source, k, batch, memory_limit,
     index$search_batch <- function(first, count) {
         if (!is.null(default_search) &&
             is.null(getOption("faissR.metal_cagra_search_profile"))) {
-            previous <- options(faissR.metal_cagra_search_profile = default_search)
+            previous <- options(
+                faissR.metal_cagra_search_profile = default_search)
             on.exit(options(previous))
         }
         file_metal_cagra_search_cpp(pointer, first, count)

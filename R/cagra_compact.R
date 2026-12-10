@@ -16,14 +16,18 @@ compact_reference_graph_reserve <- function(n, k, block_rows, batch) {
 
 cagra_plan_compact_reference_waves <- function(source, k, profile, host_limit,
         threads, graph_block_rows, shard_rows_cap = source$nrow,
-        device_headroom_bytes = 768 * 1024^2, device_info = cuda_device_info_json_cpp(),
-        bounded_rerank = FALSE, retain_multiple_shards = FALSE) {
+        device_headroom_bytes = 768 * 1024^2,
+        device_info = cuda_device_info_json_cpp(),
+        bounded_rerank = FALSE, retain_multiple_shards = FALSE,
+        allow_decline = FALSE) {
     reserve <- compact_reference_graph_reserve(source$nrow, k,
         graph_block_rows, profile$batch_rows) + 12 * k * profile$batch_rows
+    host_budget <- host_limit - reserve
+    if (allow_decline && host_budget <= 0) return(NULL)
     capacity <- cagra_reference_device_budget(profile$memory_limit_bytes,
         device_headroom_bytes, device_info)
     layout <- file_cagra_compact_reference_plan_cpp(source$nrow, source$ncol, k,
-        profile$batch_rows, shard_rows_cap, threads, host_limit - reserve,
+        profile$batch_rows, shard_rows_cap, threads, host_budget,
         capacity$device_budget_bytes, capacity$device_free_at_planning_bytes,
         bounded_rerank, retain_multiple_shards)
     c(layout, capacity)
@@ -81,7 +85,8 @@ cagra_file_compact_raw_groups <- function(source, k, device_limit, target,
     params$builder <- "nn_descent"
     params$target_recall <- target
     params$query_batch_rows <- batch
-    params$profile_source <- if (is.null(overrides)) "shape_and_recall" else "explicit"
+    params$profile_source <- if (is.null(overrides))
+        "shape_and_recall" else "explicit"
     list(backend_used = "cuda_cuvs_cagra_compact_reference_wave",
         device_ids = 0L, params = params, groups = groups,
         shard_rows = counts, workers = workers,

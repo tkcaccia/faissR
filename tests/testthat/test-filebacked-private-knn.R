@@ -292,3 +292,26 @@ test_that("CAGRA routing retries a skewed partition under the same cap", {
         n = n, size = 4L, endian = "little")
     expect_identical(sort(unlist(ids)), seq_len(n))
 })
+
+test_that("routed CAGRA declines when host reserves exhaust its budget", {
+    source <- list(nrow = 50000000L, ncol = 96L)
+    output <- tempfile("cagra-routing-")
+    device <- 12 * 1024^3
+    testthat::local_mocked_bindings(
+        file_cagra_compact_supported_cpp = function() TRUE,
+        cagra_spatial_io = function(action, ...) {
+            expect_identical(action, "space")
+            1024^4
+        },
+        cuda_device_info_json_cpp = function() {
+            stop("The host reserve must be checked before CUDA planning")
+        },
+        .package = "faissR")
+    for (host in c(384, 450) * 1024^2) {
+        result <- cagra_file_spatial_default(source, 30L, output,
+            .99, 1L, host, device)
+        expect_identical(result, list(reason = "spatial_routing_exceeds_ram"))
+        expect_error(cagra_file_spatial(source, 30L, output, .99, 1L,
+            host, device), "Insufficient host memory for routed CAGRA reserves")
+    }
+})
