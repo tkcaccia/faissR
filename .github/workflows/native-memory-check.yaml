@@ -10,6 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       FAISSR_REQUIRE_FAISS: 1
+      FAISSR_FAISS_SOURCE: system
       FAISSR_USE_CUDA: 0
       FAISSR_USE_CUVS: 0
       FAISS_HOME: /tmp/faiss

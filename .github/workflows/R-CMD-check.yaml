@@ -60,6 +60,7 @@ jobs:
           cmake --build /tmp/faiss-build --parallel 2
           cmake --install /tmp/faiss-build
           echo "FAISS_HOME=/tmp/faiss" >> "$GITHUB_ENV"
+          echo "FAISSR_FAISS_SOURCE=system" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/tmp/faiss/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: Install macOS native toolchain
         if: runner.os == 'macOS'

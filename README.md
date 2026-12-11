@@ -354,8 +354,8 @@ deterministic C++ defaults for each method and backend.
 Install R's development toolchain, OpenMP and complete BLAS/LAPACK development
 libraries as described in the
 [installation guide](https://github.com/tkcaccia/faissR/blob/main/docs/installation.md).
-A compatible installed FAISS library is used when available; otherwise the
-included FAISS 1.11.0 CPU source is compiled automatically. Then install faissR:
+Explicit CPU-only builds compile the included FAISS 1.11.0 source by default.
+Other builds can discover a compatible installed FAISS library. Then install faissR:
 
 ```r
 install.packages("remotes")
@@ -398,6 +398,8 @@ build. An R-compatible OpenMP runtime is still required.
 The default is `--configure-args='--with-faiss=auto'`. Use `bundled` to force
 the included source, or `system` to require installed FAISS. Set the same
 choice with `FAISSR_FAISS_SOURCE` when installing through another R installer.
+With `FAISSR_USE_CUDA=0`, `auto` selects bundled Faiss; use `system` with an
+explicitly chosen installed-library prefix.
 
 For repeatable native Windows/macOS and multi-distribution Linux checks, see
 the [cross-platform test lab](https://github.com/tkcaccia/faissR/blob/main/docs/package-testing.md).

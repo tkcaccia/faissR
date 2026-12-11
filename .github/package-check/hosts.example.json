@@ -5,6 +5,7 @@
       "root": "/large-disk/r-package-test-lab",
       "image": "/large-disk/r-package-test-lab/images/debian13-r46-bundled.sif"},
     {"name": "ubuntu24", "kind": "linux", "host": "linux-test-host",
+      "faiss_source": "system",
       "root": "/large-disk/r-package-test-lab",
       "image": "/large-disk/r-package-test-lab/images/ubuntu24.sif"},
     {"name": "windows-x64", "kind": "windows", "scp_root": "r-package-test-lab", "host": "user@windows-host",

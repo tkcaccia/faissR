@@ -230,6 +230,12 @@ try_faiss_system() {
   return 1
 }
 
+# An explicit CPU-only build must not pick up an ambient Conda FAISS.
+# Require a deliberate system-mode choice for an installed library.
+if [ "$faiss_source_mode" = auto ] && [ "$use_cuda" = 0 ]; then
+  faiss_source_mode=bundled
+fi
+
 if [ "$faiss_source_mode" = bundled ]; then
   :
 elif [ "$faiss_source_mode" = none ]; then

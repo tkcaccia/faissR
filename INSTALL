@@ -1,8 +1,9 @@
 External system requirements
 ============================
 
-faissR uses a compatible installed FAISS library (>= 1.11.0) when available.
-Otherwise it compiles the included FAISS 1.11.0 source into a static CPU library
+Explicit CPU-only builds use the included FAISS 1.11.0 source by default.
+Other builds can select a compatible installed FAISS library (>= 1.11.0).
+The bundled path compiles a static CPU library
 with the active R toolchain. This needs no download, administrator access,
 CMake, Python, or separate FAISS installation. CUDA/cuVS are not bundled.
 
@@ -64,8 +65,9 @@ On Fedora, install gcc-c++, gcc-gfortran, make, blas-devel and lapack-devel;
 the bundled fallback does not require a faiss-devel package. No package
 installation invokes apt, dnf or another operating-system package manager.
 
-After installing or building a CPU-only FAISS library, install faissR with:
+To require an installed CPU FAISS library, select system mode explicitly:
 
+  FAISSR_FAISS_SOURCE=system \
   FAISS_HOME=/path/to/faiss-cpu \
   FAISSR_REQUIRE_FAISS=1 \
   FAISSR_USE_CUDA=0 \

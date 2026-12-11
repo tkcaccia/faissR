@@ -5,8 +5,9 @@ Copyright (c) Meta Platforms, Inc. and affiliates (including Facebook, Inc.).
 Source: https://github.com/facebookresearch/faiss/tree/v1.11.0
 License: Expat License (MIT template); see FAISS-LICENSE.
 
-The source archive src/vendor/faiss-1.11.0.tar.gz is unmodified upstream source.
-All upstream file-level copyright and license notices remain in that archive.
+The source archive src/vendor/faiss-1.11.0.tar.gz retains upstream native
+sources with their file-level copyright and license notices. Python bindings,
+scripts, tutorials and notebooks are omitted.
 NVIDIA Corporation holds copyright in contributed build/GPU infrastructure
 with Apache-2.0 notices; see FAISS-APACHE-LICENSE for that license text. These
 components are retained as source, not compiled by the CPU fallback.

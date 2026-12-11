@@ -63,7 +63,9 @@ repository currently ships FAISS. On a distribution without a native
 development package, the bundled fallback handles FAISS automatically.
 `--configure-args='--with-faiss=bundled'` forces that path; `system` requires
 installed FAISS, and `auto` is the default. The same choices are accepted in
-`FAISSR_FAISS_SOURCE`. A failing bundled build is fatal. No source or binary
+`FAISSR_FAISS_SOURCE`. With `FAISSR_USE_CUDA=0`, `auto` selects bundled
+FAISS regardless of installed libraries. Select `system` explicitly for
+an installed CPU library. A failing bundled build is fatal. No source or binary
 FAISS library is downloaded during installation. Windows and macOS use static
 FAISS; the package includes no precompiled libraries. See `inst/COPYRIGHTS`
 and `src/vendor/README` for the source checksum and compatibility patch.
@@ -478,7 +480,7 @@ Linux and macOS source builds still require real FAISS.
 To guarantee a CPU-only build even when CUDA libraries are installed:
 
 ```sh
-FAISS_HOME=/path/to/faiss \
+FAISSR_FAISS_SOURCE=bundled \
 FAISSR_USE_CUDA=0 \
 FAISSR_USE_CUVS=0 \
 R CMD INSTALL .
