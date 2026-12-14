@@ -2414,17 +2414,30 @@ List faiss_hnsw_adaptive_knn_impl(SEXP data, SEXP query, int k,
   }
   m = clamp_positive(m, 32, xb.nrow);
   ef_construction = std::max(m, ef_construction);
-  int ef = std::max(k + (exclude_self ? 1 : 0), initial_ef_search);
-  const int max_ef = std::max(ef, std::min(xb.nrow, 1024));
+  const int requested_m = m;
+  const int requested_ef_construction = ef_construction;
   const int search_k = k + (exclude_self ? 1 : 0);
+  const int start_ef = std::max(search_k, initial_ef_search);
+  const int max_ef = std::max(start_ef, std::min(xb.nrow, 1024));
   const int pilot_n = std::min(nq, 256);
   const int truth_k = std::min(xb.nrow, search_k + 1);
   OmpThreadScope threads(n_threads);
+  const auto seconds = [](auto from, auto to) {
+    return std::chrono::duration<double>(to - from).count();
+  };
   const auto started = std::chrono::steady_clock::now();
-  faiss::IndexHNSWFlat index(xb.ncol, m, faiss::METRIC_L2);
-  index.hnsw.efConstruction = ef_construction;
-  index.add(xb.nrow, xb.data);
-  const auto built = std::chrono::steady_clock::now();
+  double build_seconds = 0.0;
+  auto build_index = [&]() {
+    const auto build_started = std::chrono::steady_clock::now();
+    auto result = std::make_unique<faiss::IndexHNSWFlat>(
+      xb.ncol, m, faiss::METRIC_L2
+    );
+    result->hnsw.efConstruction = ef_construction;
+    result->add(xb.nrow, xb.data);
+    build_seconds += seconds(build_started, std::chrono::steady_clock::now());
+    return result;
+  };
+  auto index = build_index();
   std::vector<int> pilot_rows(pilot_n);
   std::iota(pilot_rows.begin(), pilot_rows.end(), 0);
   std::mt19937 rng(20261121u);
@@ -2451,37 +2464,73 @@ List faiss_hnsw_adaptive_knn_impl(SEXP data, SEXP query, int k,
       target_recall * (1.0 - target_recall) / (pilot_n * k)
     )
   );
-  double pilot_recall = 0.0;
-  int attempts = 0;
-  for (;;) {
-    index.hnsw.efSearch = ef;
-    std::vector<float> approx_dist(
-      static_cast<std::size_t>(pilot_n) * search_k
-    );
-    std::vector<faiss::idx_t> approx_id(
-      static_cast<std::size_t>(pilot_n) * search_k
-    );
-    index.search(pilot_n, pilot.data(), search_k,
-                 approx_dist.data(), approx_id.data());
+  std::vector<float> approx_dist(
+    static_cast<std::size_t>(pilot_n) * search_k
+  );
+  std::vector<faiss::idx_t> approx_id(
+    static_cast<std::size_t>(pilot_n) * search_k
+  );
+  const auto exact_recall = [&](int ef) {
+    index->hnsw.efSearch = ef;
+    index->search(pilot_n, pilot.data(), search_k,
+                  approx_dist.data(), approx_id.data());
     std::size_t hits = 0;
     for (int i = 0; i < pilot_n; ++i) {
       int truth_seen = 0;
+      const auto begin = approx_id.begin() +
+        static_cast<std::size_t>(i) * search_k;
+      const auto end = begin + search_k;
       for (int j = 0; j < truth_k && truth_seen < k; ++j) {
         const faiss::idx_t wanted = truth_id[
           static_cast<std::size_t>(i) * truth_k + j
         ];
         if (exclude_self && wanted == pilot_rows[i]) continue;
         ++truth_seen;
-        const auto begin = approx_id.begin() +
-          static_cast<std::size_t>(i) * search_k;
-        const auto end = begin + search_k;
         if (std::find(begin, end, wanted) != end) ++hits;
       }
     }
-    pilot_recall = static_cast<double>(hits) / (pilot_n * k);
-    ++attempts;
-    if (pilot_recall >= guard || ef >= max_ef) break;
-    ef = std::min(max_ef, std::max(ef + 1, ef * 2));
+    return static_cast<double>(hits) / (pilot_n * k);
+  };
+  int ef = start_ef;
+  int attempts = 0;
+  double pilot_recall = 0.0;
+  auto calibrate = [&](bool refine) {
+    const int resolution = std::max(16, k / 2);
+    int last_miss = 0;
+    int best_ef = 0;
+    for (;;) {
+      pilot_recall = exact_recall(ef);
+      ++attempts;
+      if (ef == best_ef) break;
+      if (pilot_recall >= guard) {
+        if (!refine || last_miss == 0 || ef - last_miss <= resolution) break;
+        best_ef = ef;
+      } else {
+        if (best_ef == 0 && ef >= max_ef) break;
+        last_miss = ef;
+      }
+      if (best_ef == 0) {
+        ef += std::min(ef, max_ef - ef);
+      } else {
+        const int gap = best_ef - last_miss;
+        ef = gap <= resolution ? best_ef : last_miss + gap / 2;
+      }
+    }
+  };
+  calibrate(false);
+  const double initial_pilot_recall = pilot_recall;
+  const int initial_pilot_ef_search = ef;
+  const int denser_m = std::min(24, xb.nrow);
+  const bool rebuilt = pilot_recall < guard && target_recall == 0.99 &&
+    exclude_self && m < denser_m;
+  if (rebuilt) {
+    // Release the sparse index before constructing the denser graph.
+    index.reset();
+    m = denser_m;
+    ef_construction = std::max(ef_construction, 160);
+    index = build_index();
+    ef = std::max(start_ef, max_ef / 2);
+    calibrate(true);
   }
   const auto audited = std::chrono::steady_clock::now();
   if (pilot_recall < guard && !report_knn_recall_miss()) {
@@ -2493,7 +2542,7 @@ List faiss_hnsw_adaptive_knn_impl(SEXP data, SEXP query, int k,
   std::vector<float> distances(static_cast<std::size_t>(nq) * search_k);
   std::vector<faiss::idx_t> labels(static_cast<std::size_t>(nq) * search_k);
   const FaissBatchSearchInfo batch = search_faiss_queries(
-    index, query_ptr, nq, xb.ncol, search_k, false, NA_INTEGER, false,
+    *index, query_ptr, nq, xb.ncol, search_k, false, NA_INTEGER, false,
     distances, labels
   );
   const auto finished = std::chrono::steady_clock::now();
@@ -2502,16 +2551,16 @@ List faiss_hnsw_adaptive_knn_impl(SEXP data, SEXP query, int k,
     "IndexHNSWFlat", false, DistanceOutput::L2Squared, n_threads,
     NA_INTEGER, NA_INTEGER, m, ef, float_distances
   );
-  const auto seconds = [](auto from, auto to) {
-    return std::chrono::duration<double>(to - from).count();
-  };
   out["m"] = m;
   out["ef_construction"] = ef_construction;
   out["ef_search"] = ef;
-  out["requested_m"] = m;
-  out["requested_ef_construction"] = ef_construction;
+  out["requested_m"] = requested_m;
+  out["requested_ef_construction"] = requested_ef_construction;
   out["requested_ef_search"] = initial_ef_search;
-  out["hnsw_parameters_adjusted"] = ef != initial_ef_search;
+  out["hnsw_parameters_adjusted"] = rebuilt || ef != initial_ef_search;
+  out["hnsw_rebuilt"] = rebuilt;
+  out["initial_pilot_recall"] = initial_pilot_recall;
+  out["initial_pilot_ef_search"] = initial_pilot_ef_search;
   out["pilot_recall"] = pilot_recall;
   out["pilot_guard_recall"] = guard;
   out["pilot_rows"] = pilot_n;
@@ -2528,8 +2577,8 @@ List faiss_hnsw_adaptive_knn_impl(SEXP data, SEXP query, int k,
   out["recall_audited"] = true;
   out["recall_status"] = pilot_recall >= guard ?
     "pilot_exact_reference_passed" : "pilot_exact_reference_missed_guard";
-  out["build_seconds"] = seconds(started, built);
-  out["pilot_seconds"] = seconds(built, audited);
+  out["build_seconds"] = build_seconds;
+  out["pilot_seconds"] = seconds(started, audited) - build_seconds;
   out["search_seconds"] = seconds(audited, finished);
   out["search_batch_size"] = batch.batch_size;
   out["search_batches"] = batch.batches;
