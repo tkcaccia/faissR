@@ -256,7 +256,8 @@ typedef SEXP (*faissR_flat_index_search_v1_fun)(
  * Private bounded matrix KNN route; no faissR R-level export. CPU, Metal,
  * and CUDA support exact streamed reference batches. CPU search computes
  * distances in double precision from float32 inputs and breaks ties by
- * one-based reference ID. Metal uses the native
+ * one-based reference ID. CPU references above the signed 32-bit limit
+ * return exact IDs in an R numeric matrix. Metal uses the native
  * Metal query kernel on one GPU and requires n_threads = 1 and k <= 128
  * (k <= 127 when excluding self). CUDA uses FAISS GPU Flat on the current
  * CUDA device and requires n_threads = 1 and k <= 256 (255 excluding self).
@@ -338,7 +339,10 @@ typedef SEXP (*faissR_reorder_posting_graph_v1_fun)(SEXP arguments);
 /*
  * Private file-backed KNN shard merge. `arguments` is a named list with
  * paths, one-based shard/query ranges, neighbor matrices, dimensions,
- * and self-exclusion controls. Returns provider and method identity.
+ * and self-exclusion controls. Shard-local neighbor IDs are R integers.
+ * Global output IDs are uint32, or uint64 for .u64 and .u64.part index
+ * paths. Choose uint64 when the reference has more than UINT32_MAX rows.
+ * Distances always use float32. Returns provider and method identity.
  */
 typedef SEXP (*faissR_merge_knn_shard_v1_fun)(SEXP arguments);
 

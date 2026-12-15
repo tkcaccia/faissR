@@ -6,8 +6,23 @@ test_that("private shard merge preserves exact IDs and distances", {
         package = "faissR")
     Rcpp::cppFunction(
         code = '
-        SEXP faissR_test_merge_shard(SEXP arguments) {
-          return faissR_get_merge_knn_shard_v1()(arguments);
+        SEXP faissR_test_merge_shard(SEXP arguments, bool read = false,
+                                    bool check_unwind = false) {
+          if (read) return faissR_get_knn_rows_read_v1()(arguments);
+          const auto merge = faissR_get_merge_knn_shard_v1();
+          if (!check_unwind) return merge(arguments);
+          bool unwound = false;
+          struct Guard {
+            bool& unwound;
+            ~Guard() { unwound = true; }
+          };
+          try {
+            const Guard guard{unwound};
+            merge(arguments);
+          } catch (const Rcpp::exception&) {
+            return Rcpp::wrap(unwound);
+          }
+          return Rcpp::wrap(false);
         }',
         includes = paste0('#include "', header, '"')
     )
@@ -43,6 +58,7 @@ test_that("private shard merge preserves exact IDs and distances", {
     bad$indices[1L, 1L] <- 3L
     expect_error(faissR_test_merge_shard(bad),
         "invalid neighbor")
+    expect_true(faissR_test_merge_shard(bad, check_unwind = TRUE))
     bad <- second
     bad$n_queries <- 3
     expect_error(faissR_test_merge_shard(bad),
@@ -63,4 +79,87 @@ test_that("private shard merge preserves exact IDs and distances", {
     self_ids <- matrix(readBin(self_paths[[1L]], integer(), n = 4L,
         size = 4L, endian = "little"), nrow = 2L, byrow = TRUE)
     expect_equal(self_ids, rbind(c(3L, 4L), c(3L, 4L)))
+
+    wide_paths <- paste0(tempfile(),
+        c(".indices.u64.part", ".distances.f32.part"))
+    on.exit(unlink(wide_paths), add = TRUE)
+    wide <- list(indices_path = wide_paths[[1L]],
+        distances_path = wide_paths[[1L]],
+        indices = matrix(1L), distances = matrix(.5),
+        query_first = 1, shard_first = 2^32 + 1, shard_rows = 2,
+        n_vertices = 2^32 + 2, k = 1L, first_shard = TRUE,
+        n_queries = 1, exclude_self = FALSE)
+    expect_error(faissR_test_merge_shard(wide), "files must not alias")
+    expect_false(file.exists(wide_paths[[1L]]))
+    wide$distances_path <- wide_paths[[2L]]
+    wide$distances[1L, 1L] <- 2^128
+    expect_error(faissR_test_merge_shard(wide), "invalid neighbor")
+    expect_equal(file.size(wide_paths), c(0, 0))
+    wide$distances[1L, 1L] <- (2 - 2^-23) * 2^127
+    expect_identical(faissR_test_merge_shard(wide)$method, "shard_merge")
+    expect_equal(file.size(wide_paths), c(8, 4))
+    expect_identical(readBin(wide_paths[[2L]], numeric(), n = 1L, size = 4L),
+        wide$distances[1L, 1L])
+
+    if (Sys.info()[["sysname"]] != "Linux") return(invisible(NULL))
+    unlink(wide_paths)
+    expect_true(file.create(wide_paths[[1L]]))
+    expect_true(file.link(wide_paths[[1L]], wide_paths[[2L]]))
+    expect_error(faissR_test_merge_shard(wide), "files must not alias")
+    expect_equal(file.size(wide_paths), c(0, 0))
+
+    work <- tempfile("wide-shard-")
+    dir.create(work)
+    on.exit(unlink(work, recursive = TRUE), add = TRUE)
+    sparse_prefix <- function(path, bytes) {
+        stream <- file(path, "wb")
+        on.exit(close(stream))
+        seek(stream, bytes - 1, rw = "write")
+        writeBin(as.raw(0), stream)
+    }
+    for (width in c(4L, 8L)) {
+        query <- if (width == 4L) 2^32 - 6 else 2^32 + 3
+        vertices <- if (width == 4L) 2^32 - 1 else 2^32 + 8
+        prefix <- file.path(work, paste0("knn-", width))
+        path <- paste0(prefix, ".indices.u", 8L * width)
+        partial <- paste0(path, ".part")
+        distances <- paste0(prefix, ".distances.f32")
+        sparse_prefix(partial, (query - 1) * 2 * width)
+        sparse_prefix(distances, (query - 1) * 2 * 4)
+        shard <- list(indices_path = partial, distances_path = distances,
+            indices = rbind(c(2L, 3L, 1L, 4L), c(3L, 1L, 4L, 2L)),
+            distances = rbind(c(0, .25, .5, .75), c(0, .25, .5, .75)),
+            query_first = query, shard_first = query - 1, shard_rows = 4,
+            n_vertices = vertices, k = 2L, first_shard = TRUE,
+            n_queries = query + 1, exclude_self = TRUE)
+        faissR_test_merge_shard(shard)
+        expect_identical(file.size(partial), (query + 1) * 2 * width)
+        expect_identical(file.size(distances), (query + 1) * 2 * 4)
+        shard$indices <- rbind(1:3, 1:3)
+        shard$distances <- rbind(c(.25, .25, .75), c(0, .5, .5))
+        shard$shard_first <- query + 1
+        shard$shard_rows <- 3
+        shard$first_shard <- FALSE
+        faissR_test_merge_shard(shard)
+        expect_true(file.rename(partial, path))
+        read <- list(indices_path = path, distances_path = distances,
+            n_rows = query + 1, n_reference = vertices, first_row = query,
+            count = 2L, k = 2L, max_bytes = 128)
+        result <- faissR_test_merge_shard(read, read = TRUE)
+        expect_identical(result$indices,
+            rbind(query + c(1, 2), query + c(-1, 2)))
+        expect_equal(result$distances, rbind(c(.25, .25), c(.25, .5)))
+    }
+    bad <- first
+    bad$indices_path <- file.path(work, "bad.indices.u32")
+    bad$distances_path <- file.path(work, "bad.distances.f32")
+    bad$n_vertices <- 2^32 + 1
+    expect_error(faissR_test_merge_shard(bad), "needs a \\.u64 index file")
+    bad$indices_path <- file.path(work, "bad.indices.u64")
+    bad$n_queries <- 2^53 - 1
+    bad$k <- 256L
+    expect_error(faissR_test_merge_shard(bad), "file offset limit")
+    bad$query_first <- 2^53
+    expect_error(faissR_test_merge_shard(bad), "Invalid sharded KNN merge")
+    expect_false(any(file.exists(c(bad$indices_path, bad$distances_path))))
 })

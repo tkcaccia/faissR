@@ -231,15 +231,20 @@ metal_cagra_file <- function(source, k, batch, memory_limit,
     }
     index <- file_metal_cagra_build_cpp(source, k, memory_limit, target_recall)
     pointer <- index$pointer
-    index$search_batch <- function(first, count) {
+    with_search_profile <- function(query_result) {
         if (!is.null(default_search) &&
             is.null(getOption("faissR.metal_cagra_search_profile"))) {
             previous <- options(
                 faissR.metal_cagra_search_profile = default_search)
             on.exit(options(previous))
         }
-        file_metal_cagra_search_cpp(pointer, first, count)
+        force(query_result)
     }
+    index$search_batch <- function(first, count)
+        with_search_profile(file_metal_cagra_search_cpp(pointer, first, count))
+    index$query_batch <- function(query, first, count, reference_first)
+        with_search_profile(file_metal_cagra_query_cpp(pointer, query, first,
+            count, reference_first))
     index$release <- function() file_metal_cagra_release_cpp(pointer)
     index
 }

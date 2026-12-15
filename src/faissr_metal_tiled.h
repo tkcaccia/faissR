@@ -4,12 +4,12 @@
 // Included by nn_metal_impl.mm.in after the existing Metal buffer helpers.
 #include "faissr_metal_tiled_kernels.h"
 
-constexpr std::uint32_t kTiledMinRows = 4096;
-constexpr std::uint32_t kTiledMaxRows = 4000000;
+using faissr_metal::kTiledJoinWidth;
+using faissr_metal::kTiledMaxRows;
+using faissr_metal::kTiledMinRows;
+using faissr_metal::kTiledSortWidth;
+
 constexpr std::uint32_t kTiledDispatchRows = 65536;
-constexpr std::uint32_t kTiledJoinWidth = 64;
-constexpr std::uint32_t kTiledSortWidth = 256;
-constexpr double kTiledReserve = 128.0 * 1024 * 1024;
 
 bool metal_cagra_tiled_enabled(bool file_backed = false) {
   SEXP option = Rf_GetOption1(Rf_install("faissR.metal_cagra_tiled"));
@@ -55,38 +55,17 @@ MetalTiledPlan metal_cagra_tiled_plan(id<MTLDevice> device, std::uint32_t rows,
 
   const auto capped = std::min(limit, static_cast<double>([device recommendedMaxWorkingSetSize])) -
     metal_current_allocated_bytes(device);
-  const double array_limit = [device maxBufferLength];
-  const double points = 4.0 * rows * columns;
-  const double initial = 8.0 * rows * degree;
-  const double final = 4.0 * rows * degree;
-  // The route vector holds two assignments per row; membership storage holds
-  // two row IDs per row. The latter remains live during all tile builds.
-  const double membership = 8.0 * rows;
-  const double routing = 8.0 * rows + membership;
-  const double merge_rows = 2.0 * degree;
-  const double proposal = 8.0 * (kTiledSortWidth - merge_rows);
-  // Column data are gathered directly into half, with one float norm per row.
-  // Four extra bytes cover padding in the random-start permutation.
-  const double per_tile_row = 2.0 * columns + 16.0 + 8.0 * merge_rows +
-    4.0 * kTiledJoinWidth + proposal;
-  const double base = points + initial + membership + kTiledReserve;
-  const double other = points + kTiledReserve + std::max({
-    routing, initial + final, 2.0 * final + 4.0 * rows,
-    final + 128.0 * 1024 * 1024});
-  const double biggest_tile_row = std::max(proposal, 4.0 * merge_rows);
-  if (!std::isfinite(capped) || capped < other || points > array_limit ||
-      initial > array_limit || capped < base + kTiledMinRows * per_tile_row) {
+  if (!std::isfinite(capped) || capped < 0.0)
+    return unavailable("Tiled Metal CAGRA has no unified memory budget");
+  // All supported shapes need far less than 2^53 bytes.
+  const auto budget = static_cast<std::uint64_t>(
+    std::min(capped, 9007199254740991.0));
+  const auto plan = faissr_metal::metal_tiled_capacity(rows, columns, degree,
+    budget, [device maxBufferLength], metal_cagra_tiled_row_limit());
+  if (!plan.tile_rows)
     return unavailable("Tiled Metal CAGRA exceeds the unified memory "
                        "budget or buffer limit");
-  }
-  const auto max_tile = static_cast<std::uint32_t>(std::min({
-    static_cast<double>(rows), static_cast<double>(metal_cagra_tiled_row_limit()),
-    std::floor((capped - base) / per_tile_row),
-    std::floor(array_limit / biggest_tile_row)}));
-  if (max_tile < kTiledMinRows)
-    return unavailable("Tiled Metal CAGRA cannot fit a tile under the "
-                       "unified memory budget");
-  return {max_tile, std::max(other, base + max_tile * per_tile_row)};
+  return {plan.tile_rows, static_cast<double>(plan.bytes)};
 }
 
 struct MetalTiledPipelines {

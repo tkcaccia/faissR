@@ -70,6 +70,9 @@ bool faissr_metal_file_capacity(double bytes);
 Rcpp::List faissr_metal_file_cagra_build_impl(int rows, int columns, int k,
     double target, double limit, const std::function<void(float*)>& read);
 Rcpp::List faissr_metal_file_cagra_search_impl(SEXP pointer, int first, int count);
+Rcpp::List faissr_metal_file_cagra_query_impl(SEXP pointer, int columns,
+    int first, int count, int reference_first,
+    const std::function<void(float*)>& read);
 void faissr_metal_file_cagra_release_impl(SEXP pointer);
 #endif
 
@@ -246,7 +249,7 @@ void read_batch_rows(std::ifstream& input, const BatchSource& source,
   read_batch_rows_into(input, source, first, count, values.data());
 }
 
-using Candidate = std::pair<double, std::uint32_t>;
+using Candidate = std::pair<double, std::uint64_t>;
 
 double precise_l2(const float* left, const float* right,
                   std::size_t columns) {
@@ -330,9 +333,7 @@ void metal_candidates(FaissrMetalFlatBatch& batch, const float* reference,
       if (!std::isfinite(checked_distance)) {
         Rcpp::stop("FAISS Metal file-backed distance overflowed float32");
       }
-      add_candidate(heaps[qi], Candidate{
-        checked_distance,
-        static_cast<std::uint32_t>(global + 1)}, k);
+      add_candidate(heaps[qi], Candidate{checked_distance, global + 1}, k);
     }
   }
 }
@@ -355,9 +356,13 @@ void check_metal_reference(const MetalFlatFileReference& state) {
 }
 #endif
 
-std::pair<Rcpp::IntegerMatrix, Rcpp::NumericMatrix> exact_knn_matrices(
-    std::vector<std::priority_queue<Candidate>>& heaps, int k) {
-  Rcpp::IntegerMatrix indices(heaps.size(), k);
+std::pair<Rcpp::RObject, Rcpp::NumericMatrix> exact_knn_matrices(
+    std::vector<std::priority_queue<Candidate>>& heaps, int k,
+    bool wide = false) {
+  Rcpp::RObject indices(Rf_allocMatrix(
+    wide ? REALSXP : INTSXP, static_cast<int>(heaps.size()), k));
+  int* narrow_ids = wide ? nullptr : INTEGER(indices);
+  double* wide_ids = wide ? REAL(indices) : nullptr;
   Rcpp::NumericMatrix distances(heaps.size(), k);
   for (std::size_t qi = 0; qi < heaps.size(); ++qi) {
     auto& heap = heaps[qi];
@@ -370,7 +375,14 @@ std::pair<Rcpp::IntegerMatrix, Rcpp::NumericMatrix> exact_knn_matrices(
       if (!std::isfinite(candidate.first)) {
         Rcpp::stop("File-backed KNN distance overflowed float32");
       }
-      indices(qi, rank) = static_cast<int>(candidate.second);
+      const auto offset = qi + static_cast<std::size_t>(rank) * heaps.size();
+      if (wide) {
+        wide_ids[offset] = static_cast<double>(candidate.second);
+      } else {
+        if (candidate.second > static_cast<std::uint64_t>(INT_MAX))
+          Rcpp::stop("File-backed neighbor ID exceeds a signed R integer");
+        narrow_ids[offset] = static_cast<int>(candidate.second);
+      }
       distances(qi, rank) = std::sqrt(std::max(0.0, candidate.first));
     }
   }
@@ -425,9 +437,7 @@ void cuda_candidates(faiss::Index& index,
       if (!std::isfinite(checked_distance)) {
         Rcpp::stop("FAISS CUDA file-backed distance overflowed float32");
       }
-      add_candidate(heaps[qi], Candidate{
-        checked_distance,
-        static_cast<std::uint32_t>(global + 1)}, k);
+      add_candidate(heaps[qi], Candidate{checked_distance, global + 1}, k);
     }
   }
 }
@@ -672,6 +682,32 @@ Rcpp::List file_metal_cagra_search_cpp(SEXP pointer, int first, int count) {
   Rcpp::stop("File-backed Metal CAGRA requires Apple Metal support");
 #else
   return faissr_metal_file_cagra_search_impl(pointer, first, count);
+#endif
+}
+
+// [[Rcpp::export]]
+Rcpp::List file_metal_cagra_query_cpp(SEXP pointer, SEXP query_spec,
+    int first, int count, int reference_first) {
+#ifndef __APPLE__
+  Rcpp::stop("File-backed Metal CAGRA requires Apple Metal support");
+#else
+  const FileMatrix query = file_matrix(Rcpp::List(query_spec));
+  if (first < 1 || count < 1 || query.rows > INT_MAX ||
+      static_cast<std::uint64_t>(first) > query.rows ||
+      static_cast<std::uint64_t>(count) > query.rows - first + 1) {
+    Rcpp::stop("External Metal CAGRA query is outside its file view");
+  }
+  const auto modified = std::filesystem::last_write_time(query.path);
+  std::ifstream input(query.path, std::ios::binary);
+  if (!input) Rcpp::stop("Could not open external Metal CAGRA query file");
+  auto read = [&](float* output) {
+    read_file_rows(input, query, first - 1, count, output);
+    if (std::filesystem::last_write_time(query.path) != modified) {
+      Rcpp::stop("External Metal CAGRA query file changed during search");
+    }
+  };
+  return faissr_metal_file_cagra_query_impl(pointer,
+    static_cast<int>(query.columns), first, count, reference_first, read);
 #endif
 }
 
@@ -1111,9 +1147,13 @@ SEXP matrix_knn_batch_impl(SEXP query_spec,
     }
 #endif
   }
-  const BatchSource query = batch_source(Rcpp::as<Rcpp::List>(query_spec));
+  const auto row_limit = requested_backend == "cpu" ?
+    file_view_parent_limit : file_knn_row_limit;
+  const BatchSource query = batch_source(
+    Rcpp::as<Rcpp::List>(query_spec), row_limit);
   const BatchSource reference = batch_source(
-    Rcpp::as<Rcpp::List>(reference_spec));
+    Rcpp::as<Rcpp::List>(reference_spec), row_limit);
+  const bool wide_ids = reference.file.rows > static_cast<std::uint64_t>(INT_MAX);
   const Rcpp::NumericVector requested(row_ids);
   const int k = Rcpp::as<int>(k_value);
   const int reference_chunk = Rcpp::as<int>(reference_chunk_value);
@@ -1127,7 +1167,7 @@ SEXP matrix_knn_batch_impl(SEXP query_spec,
     query.file.first == reference.file.first &&
     query.file.rows == reference.file.rows;
   if (query.file.columns != reference.file.columns ||
-      reference.file.rows > static_cast<std::uint64_t>(INT_MAX) ||
+      (wide_ids && requested_backend != "cpu") ||
       requested.size() < 1 || requested.size() > 10000 ||
       k < 1 || k > 65536 ||
       static_cast<std::uint64_t>(k) > reference.file.rows -
@@ -1333,8 +1373,7 @@ SEXP matrix_knn_batch_impl(SEXP query_spec,
           heap.size() == static_cast<std::size_t>(k) ?
           bounded_l2(point, reference_row, columns, heap.top().first) :
           precise_l2(point, reference_row, columns);
-        add_candidate(heap, Candidate{distance,
-          static_cast<std::uint32_t>(base + ri + 1)}, k);
+        add_candidate(heap, Candidate{distance, base + ri + 1}, k);
       }
     }
     }
@@ -1350,7 +1389,7 @@ SEXP matrix_knn_batch_impl(SEXP query_spec,
     Rcpp::stop("File-backed KNN input changed during search");
   }
   const auto format_started = std::chrono::steady_clock::now();
-  const auto results = exact_knn_matrices(heaps, k);
+  const auto results = exact_knn_matrices(heaps, k, wide_ids);
   const double result_format_seconds = std::chrono::duration<double>(
     std::chrono::steady_clock::now() - format_started).count();
   const double seconds = std::chrono::duration<double>(

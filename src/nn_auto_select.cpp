@@ -1,6 +1,7 @@
 #include <Rcpp.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -17,6 +18,8 @@ bool faissr_metal_file_capacity(double bytes);
 bool faissr_metal_cagra_uses_nn_descent(double recall);
 double faissr_metal_file_tiled_workspace(int rows, int columns, int k,
                                         double target, double limit);
+Rcpp::List faissr_metal_file_cagra_group_resources(int rows, int columns,
+    int k, double target, double limit);
 double faissr_metal_cagra_workspace(int rows, int columns, int qdim,
     double shortlist_bytes, int degree, bool nn_descent);
 #endif
@@ -1424,7 +1427,7 @@ int cuda_cagra_file_batch(int fallback) {
   return static_cast<int>(batch);
 }
 
-List cuda_cagra_shard_plan(const List& request, int n, int p, int k) {
+List cuda_cagra_shard_plan(const List& request, std::uint64_t n, int p, int k) {
   const double free = cuda_free_bytes(request);
   const double host = request.containsElementNamed("host_available_bytes") ?
     as<double>(request["host_available_bytes"]) : NA_REAL;
@@ -1461,18 +1464,25 @@ List cuda_cagra_shard_plan(const List& request, int n, int p, int k) {
     else high = mid - 1;
   }
   if (low <= intermediate) stop("CUDA CAGRA cannot fit a reference shard.");
-  const int shards = static_cast<int>((static_cast<double>(n) + low - 1.0) / low);
-  const int shard_rows = static_cast<int>(std::ceil(static_cast<double>(n) / shards));
-  if (n / shards <= intermediate) stop("Balanced CUDA CAGRA shards are too small.");
+  const std::uint64_t shards = (n - 1) / low + 1;
+  if (shards > std::numeric_limits<int>::max()) {
+    stop("CUDA CAGRA exceeds the supported number of reference shards.");
+  }
+  const int shard_rows = static_cast<int>((n - 1) / shards + 1);
+  if (n / shards <= static_cast<std::uint64_t>(intermediate)) {
+    stop("Balanced CUDA CAGRA shards are too small.");
+  }
   const auto cap = faissr::cagra_capacity(shard_rows, p, k, batch, degree, intermediate);
-  return List::create(_["n_shards"] = shards, _["reference_chunk_rows"] = shard_rows,
+  const double id_width = n > std::numeric_limits<std::uint32_t>::max() ? 8 : 4;
+  return List::create(_["n_shards"] = static_cast<int>(shards),
+    _["reference_chunk_rows"] = shard_rows,
     _["chunk_rows"] = batch, _["graph_degree"] = degree,
     _["intermediate_degree"] = intermediate, _["memory_limit_bytes"] = memory,
     _["free_device_bytes"] = free,
     _["device_bytes_estimate"] = cap.device_bytes + query_bytes,
     _["host_batch_bytes_estimate"] = cap.host_batch_bytes,
     _["host_workspace_required_bytes"] = host_row_bytes * shard_rows,
-    _["output_bytes"] = 8.0 * n * k,
+    _["output_bytes"] = static_cast<double>(n * k) * (id_width + 4),
     _["minimum_query_read_bytes"] = 4.0 * n * p * shards);
 }
 
@@ -1619,9 +1629,9 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
   const List request(specification);
   const std::string backend = as<std::string>(request["backend"]);
   const std::string metric = as<std::string>(request["metric"]);
-  const int n = as<int>(request["n_reference"]);
+  const double reference_rows = as<double>(request["n_reference"]);
+  const double query_rows = as<double>(request["n_query"]);
   const int p = as<int>(request["n_features"]);
-  const int nq = as<int>(request["n_query"]);
   const int k = as<int>(request["k"]);
   const bool self = as<bool>(request["self_query"]);
   const bool file = as<bool>(request["file_backed"]);
@@ -1637,6 +1647,34 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
   if (backend != "cpu" && backend != "cuda" && backend != "metal") {
     stop("Unsupported native KNN backend");
   }
+  const auto local_limit = std::numeric_limits<int>::max();
+  if (reference_rows > local_limit || query_rows > local_limit) {
+    constexpr auto exact_limit = (std::uint64_t{1} << 53) - 1;
+    const bool sharded = cuda_method == "cagra_sharded";
+    const bool auto_sharded = cuda_method == "auto" &&
+      request.containsElementNamed("allow_cuda_profile") &&
+      as<bool>(request["allow_cuda_profile"]);
+    const double devices = knn_request_count(request, "cuda_device_count", 1);
+    if (backend != "cuda" || !file || !self || metric != "euclidean" ||
+        (!sharded && !auto_sharded) || devices != 1 || cpu_method != "auto" ||
+        !finite1(reference_rows) || query_rows != reference_rows ||
+        reference_rows != std::floor(reference_rows) || p < 1 ||
+        k < 1 || k > 255 || reference_rows > exact_limit / k ||
+        (recall != 0.90 && recall != 0.95 && recall != 0.99)) {
+      stop("Large row counts require file-backed sharded CUDA CAGRA "
+           "on one GPU with exact graph dimensions.");
+    }
+    List resources = cuda_cagra_shard_plan(request,
+      static_cast<std::uint64_t>(reference_rows), p, k);
+    resources["builder"] = "nn_descent";
+    return List::create(_["provider"] = "faissR", _["backend"] = backend,
+      _["method"] = "cagra_sharded", _["reason"] = sharded ?
+        "explicit_bounded_cuda_cagra" : "wide_rows_bounded_cuda_cagra",
+      _["shape"] = cuda_auto_flat_ivf_shape_group(local_limit, p),
+      _["target_recall"] = recall, _["resources"] = resources);
+  }
+  const int n = as<int>(request["n_reference"]);
+  const int nq = as<int>(request["n_query"]);
   if (k < 1 || (n != NA_INTEGER && n < 1) ||
       (p != NA_INTEGER && p < 1) || (nq != NA_INTEGER && nq < 1) ||
       (recall != 0.90 && recall != 0.95 && recall != 0.99)) {
@@ -1683,16 +1721,20 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
     cuda_auto_cagra_shape(n, p, k);
 
   List metal_profile;
+  List metal_groups;
   double metal_tiled_bytes = 0;
 #ifdef __APPLE__
-  if (backend == "metal" && metal_method == "auto" && cuda_method == "auto" &&
-      self && file && !bounded_exact && metric == "euclidean" && known_shape &&
-      (!request.containsElementNamed("allow_metal_tiled") ||
-       as<bool>(request["allow_metal_tiled"]))) {
-    const double limit = request.containsElementNamed("memory_limit_bytes") ?
-      as<double>(request["memory_limit_bytes"]) :
-      std::numeric_limits<double>::infinity();
-    metal_tiled_bytes = faissr_metal_file_tiled_workspace(n, p, k, recall, limit);
+  const bool try_metal_tiled = backend == "metal" && metal_method == "auto" &&
+    cuda_method == "auto" && self && file && !bounded_exact &&
+    metric == "euclidean" && known_shape &&
+    (!request.containsElementNamed("allow_metal_tiled") ||
+     as<bool>(request["allow_metal_tiled"]));
+  const double metal_limit = try_metal_tiled &&
+    request.containsElementNamed("memory_limit_bytes") ?
+    as<double>(request["memory_limit_bytes"]) :
+    std::numeric_limits<double>::infinity();
+  if (try_metal_tiled) {
+    metal_tiled_bytes = faissr_metal_file_tiled_workspace(n, p, k, recall, metal_limit);
   }
   if (metal_tiled_bytes == 0 && backend == "metal" && metal_method == "auto" && cuda_method == "auto" &&
       self && allow_ivf && metric == "euclidean" && known_shape) {
@@ -1701,6 +1743,11 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
 #endif
   const bool metal_profile_fits = metal_profile.size() > 0 &&
     as<bool>(metal_profile["fits"]);
+#ifdef __APPLE__
+  if (try_metal_tiled && !metal_tiled_bytes && !metal_profile_fits) {
+    metal_groups = faissr_metal_file_cagra_group_resources(n, p, k, recall, metal_limit);
+  }
+#endif
 
   std::string method = "exact";
   std::string reason = "bounded_work";
@@ -1746,6 +1793,9 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
   } else if (metal_profile_fits) {
     method = "cagra";
     reason = "metal_cagra_profile_fits";
+  } else if (metal_groups.size() > 0) {
+    method = "cagra";
+    reason = "metal_cagra_grouped_for_capacity";
   } else if (backend == "cpu") {
     const bool exact = cpu_method == "auto" && n != NA_INTEGER &&
       (file ? n <= 5000 && bounded_exact : n < 5000);
@@ -1810,6 +1860,12 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
     _["fits"] = true, _["workspace_bytes"] = metal_tiled_bytes,
     _["profile_source"] = "tiled_nn_descent");
   if (metal_profile.size() > 0) selected["metal_cagra_admission"] = metal_profile;
+  if (metal_groups.size() > 0 && reason == "metal_cagra_grouped_for_capacity") {
+    selected["resources"] = metal_groups;
+    selected["metal_cagra_admission"] = List::create(
+      _["fits"] = true, _["workspace_bytes"] = metal_groups["unified_peak_bytes_estimate"],
+      _["profile_source"] = "grouped_tiled_nn_descent");
+  }
   // Keep ImageNet resident on the validated width-four native preset.
   if (profile_fits &&
       (file || multi_cagra || recall_code != 99 ||

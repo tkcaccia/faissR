@@ -360,6 +360,21 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// file_metal_cagra_query_cpp
+Rcpp::List file_metal_cagra_query_cpp(SEXP pointer, SEXP query_spec, int first, int count, int reference_first);
+RcppExport SEXP _faissR_file_metal_cagra_query_cpp(SEXP pointerSEXP, SEXP query_specSEXP, SEXP firstSEXP, SEXP countSEXP, SEXP reference_firstSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type pointer(pointerSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type query_spec(query_specSEXP);
+    Rcpp::traits::input_parameter< int >::type first(firstSEXP);
+    Rcpp::traits::input_parameter< int >::type count(countSEXP);
+    Rcpp::traits::input_parameter< int >::type reference_first(reference_firstSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_metal_cagra_query_cpp(pointer, query_spec, first, count, reference_first));
+    return rcpp_result_gen;
+END_RCPP
+}
 // file_metal_cagra_release_cpp
 void file_metal_cagra_release_cpp(SEXP pointer);
 RcppExport SEXP _faissR_file_metal_cagra_release_cpp(SEXP pointerSEXP) {
@@ -2430,6 +2445,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_duplicate_graph_repairs_cpp", (DL_FUNC) &_faissR_duplicate_graph_repairs_cpp, 1},
     {"_faissR_file_metal_cagra_build_cpp", (DL_FUNC) &_faissR_file_metal_cagra_build_cpp, 4},
     {"_faissR_file_metal_cagra_search_cpp", (DL_FUNC) &_faissR_file_metal_cagra_search_cpp, 3},
+    {"_faissR_file_metal_cagra_query_cpp", (DL_FUNC) &_faissR_file_metal_cagra_query_cpp, 5},
     {"_faissR_file_metal_cagra_release_cpp", (DL_FUNC) &_faissR_file_metal_cagra_release_cpp, 1},
     {"_faissR_file_cagra_compact_supported_cpp", (DL_FUNC) &_faissR_file_cagra_compact_supported_cpp, 0},
     {"_faissR_file_cagra_compact_reference_plan_cpp", (DL_FUNC) &_faissR_file_cagra_compact_reference_plan_cpp, 11},

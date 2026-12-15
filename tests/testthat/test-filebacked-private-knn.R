@@ -46,6 +46,7 @@ test_that("private bounded KNN preserves ties and self exclusion", {
         ncol = ncol(x))
     observed <- faissR_test_file_batch(spec, spec, c(1, 3, 5),
         3L, "cpu", TRUE, 128 * 1024^2)
+    expect_identical(typeof(observed$indices), "integer")
     for (i in seq_along(c(1, 3, 5))) {
         row <- c(1, 3, 5)[i]
         distance <- sqrt(rowSums((sweep(x, 2L, x[row, ]))^2))
@@ -65,6 +66,9 @@ test_that("private bounded KNN preserves ties and self exclusion", {
         close(con)
         large <- list(format = "f32", path = wide,
             nrow = first + nrow(x) - 1, ncol = ncol(x))
+        expect_error(faissR_test_file_batch(large, large, first,
+            3L, "cpu", TRUE, 1024),
+            "batch buffers exceed memory_limit")
         local <- list(format = "view", source = large, first = first,
             nrow = nrow(x), ncol = ncol(x))
         found <- faissR_test_file_batch(local, local, c(1, 3, 5),

@@ -1,3 +1,14 @@
+# faissR 0.1.3
+
+- Select bounded CAGRA NN-descent shards for supported file-backed
+  single-device CUDA self-search above the signed 32-bit row limit.
+  Graph files keep unsigned 32-bit neighbor IDs through 4,294,967,295
+  rows and use 64-bit IDs above that limit. Shard merges validate row
+  ranges and use wide offsets independently of the stored ID width.
+
+- Admit bounded reference groups in file-backed Metal CAGRA when the
+  reference exceeds the current single-index memory allowance.
+
 # faissR 0.1
 
 - Add an internal file-backed CUDA CAGRA routing method. It

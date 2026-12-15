@@ -318,9 +318,10 @@ test_that("sharded CAGRA plans bounded CUDA indexes for larger file inputs", {
         }', includes = paste0('#include "', header, '"'))
     previous <- options(faissR.cuvs_cagra_shard_rows = NULL)
     on.exit(options(previous))
-    plan <- function(n, free = 16, file = TRUE, host = NULL, cap = 22) {
+    plan <- function(n, free = 16, file = TRUE, host = NULL, cap = 22,
+            method = "cagra_sharded") {
         request <- list(backend = "cuda", metric = "euclidean",
-            cuda_method = "cagra_sharded", n_reference = n, n_query = n,
+            cuda_method = method, n_reference = n, n_query = n,
             n_features = 96L, k = 30L, target_recall = 0.99, self_query = TRUE,
             file_backed = file, allow_ivf = TRUE, cuda_free_bytes = free * 2^30)
         if (!is.null(host)) request$host_available_bytes <- host * 2^30
@@ -343,6 +344,51 @@ test_that("sharded CAGRA plans bounded CUDA indexes for larger file inputs", {
     expect_gt(plan(50000000L, host = 22, cap = 8)$resources$n_shards, 5L)
     expect_error(plan(50000000L, file = FALSE), "file-backed CUDA")
     expect_error(plan(50000000L, free = 0.01), "cannot fit")
+    for (n in c(2^31, 2^32 - 1, 2^32)) {
+        selected <- plan(n)
+        expect_identical(selected$method, "cagra_sharded")
+        expect_identical(selected$resources$builder, "nn_descent")
+        expect_lte(selected$resources$reference_chunk_rows, 10000000L)
+        expect_equal(selected$resources$n_shards, ceiling(n / 10000000))
+        expect_equal(selected$resources$output_bytes,
+            (if (n < 2^32) 8 else 12) * n * 30)
+    }
+    for (rows in c(2^31, 3e9, 2^32 - 1, 2^32)) {
+        request <- list(backend = "cuda", metric = "euclidean",
+            n_reference = rows, n_query = rows, n_features = 96L,
+            k = 30L, target_recall = 0.99, self_query = TRUE,
+            file_backed = TRUE, allow_ivf = TRUE, allow_cuda_profile = TRUE,
+            cuda_device_count = 1L, cuda_free_bytes = 16 * 2^30,
+            host_available_bytes = 32 * 2^30, memory_limit_bytes = 16 * 2^30)
+        auto <- select_cagra_shards(request)
+        explicit <- select_cagra_shards(c(request,
+            list(cuda_method = "cagra_sharded")))
+        expect_identical(auto$method, "cagra_sharded")
+        expect_identical(auto$reason, "wide_rows_bounded_cuda_cagra")
+        expect_identical(explicit$reason, "explicit_bounded_cuda_cagra")
+        expect_identical(auto$resources, explicit$resources)
+        expect_identical(auto$resources$builder, "nn_descent")
+        expect_identical(auto$resources$output_bytes,
+            rows * 30 * if (rows < 2^32) 8 else 12)
+        expect_lte(auto$resources$device_bytes_estimate, 16 * 2^30)
+    }
+    for (blocked in list(
+            list(allow_cuda_profile = FALSE), list(file_backed = FALSE),
+            list(cuda_device_count = 2L), list(self_query = FALSE),
+            list(cuda_method = "cagra_width4"), list(backend = "metal"),
+            list(n_query = 2^32 - 1))) {
+        expect_error(select_cagra_shards(modifyList(request, blocked)),
+            "require file-backed sharded CUDA CAGRA")
+    }
+    expect_error(select_cagra_shards(modifyList(request,
+        list(memory_limit_bytes = 2^20))), "cannot fit")
+
+    expect_error(plan(2^31, method = "auto"),
+        "require file-backed sharded CUDA CAGRA")
+    expect_error(plan(2^31, file = FALSE),
+        "require file-backed sharded CUDA CAGRA")
+    expect_error(plan(2^31 + 0.5), "exact graph dimensions")
+    expect_error(plan(2^52), "exact graph dimensions")
     tuned <- options(faissR.cuvs_cagra_file_search =
         list(width = 2L, queue = 192L, batch = 1024L))
     on.exit(options(tuned), add = TRUE)

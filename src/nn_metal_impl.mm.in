@@ -25,6 +25,7 @@
 #include <Rcpp.h>
 
 #include "faissr_metal_common.h"
+#include "faissr_metal_group_plan.h"
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -1454,6 +1455,8 @@ struct CagraSearchParams {
   uint steps;
   uint query_offset;
   uint visit_slots;
+  uint reference_offset;
+  uint external_query;
 };
 
 inline bool cagra_visit(device atomic_uint* visited, uint id, uint slots) {
@@ -1528,23 +1531,26 @@ inline uint cagra_merge_candidates(threadgroup uint* ids, threadgroup float* ds,
   return total;
 }
 
-// Self search starts at the query vertex, then expands the best unvisited
-// vertices in a bounded working set. A SIMD group scores one neighbor at
-// a time with direct squared L2. Each query owns its visited table.
-kernel void cagra_search_self(
+// Start at the query vertex when present, otherwise seed the search from
+// distributed reference vertices. Each query owns its visited table.
+kernel void cagra_search_graph(
     device const float* data [[buffer(0)]],
     device const uint* graph [[buffer(1)]],
     device int* out_ids [[buffer(2)]],
     device float* out_dist [[buffer(3)]],
     device atomic_uint* visit_tables [[buffer(4)]],
     constant CagraSearchParams& params [[buffer(5)]],
+    device const float* query [[buffer(6)]],
     threadgroup uint* edge_storage [[threadgroup(0)]],
     uint group [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]]) {
-  const uint q = group + params.query_offset;
-  const device float* point = data + flat_offset(q, params.p);
+  const uint row = group + params.query_offset;
+  const uint self = row >= params.reference_offset ?
+    row - params.reference_offset : params.n;
+  const device float* point = params.external_query ?
+    query + flat_offset(group, params.p) : data + flat_offset(row, params.p);
   device atomic_uint* visited =
     visit_tables + size_t(group) * params.visit_slots;
   threadgroup uint ids[CAGRA_POOL];
@@ -1560,12 +1566,36 @@ kernel void cagra_search_self(
     atomic_store_explicit(visited + i, 0, memory_order_relaxed);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
-  if (tid == 0) {
-    cagra_visit(visited, q, params.visit_slots);
-    ids[0] = q;
-    ds[0] = 0;
-    expanded[0] = false;
-    size = 1;
+  if (self < params.n) {
+    if (tid == 0) {
+      cagra_visit(visited, self, params.visit_slots);
+      ids[0] = self;
+      ds[0] = 0;
+      expanded[0] = false;
+      size = 1;
+    }
+  } else {
+    constexpr uint entries = 16;
+    for (uint seed = sg; seed < entries; seed += NSG) {
+      const uint id = uint(flat_offset(params.n, seed) / entries);
+      const device float* entry = data + flat_offset(id, params.p);
+      float partial = 0;
+      for (uint d = lane; d < params.p; d += SIMD_WIDTH) {
+        const float diff = point[d] - entry[d];
+        partial = fma(diff, diff, partial);
+      }
+      const float distance = simd_sum(partial);
+      if (lane == 0) {
+        cagra_visit(visited, id, params.visit_slots);
+        candidates[seed] = int(id);
+        distances[seed] = distance;
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    if (tid == 0) {
+      size = cagra_merge_candidates(ids, ds, expanded, 0, params.queue,
+        candidates, distances, entries, params.n);
+    }
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -1616,7 +1646,7 @@ kernel void cagra_search_self(
     const size_t base = flat_offset(group, params.k);
     uint found = 0;
     for (uint i = 0; i < size && found < params.k; ++i) {
-      if (ids[i] == q) continue;
+      if (ids[i] == self) continue;
       out_ids[base + found] = int(ids[i]);
       out_dist[base + found++] = ds[i];
     }
@@ -1868,13 +1898,15 @@ id<MTLBuffer> metal_shared_buffer(id<MTLDevice> device, std::size_t bytes,
 
 struct MetalCagraIndex {
   id<MTLBuffer> data = nil, graph = nil, visits = nil;
-  id<MTLBuffer> ids = nil, distances = nil;
+  id<MTLBuffer> ids = nil, distances = nil, queries = nil;
   id<MTLComputePipelineState> search = nil;
   std::uint32_t n, p, k, width, pool, steps;
   std::uint32_t degree, visit_slots;
+  double file_memory_limit = 0;
   static constexpr std::uint32_t capacity = 1024;
 
   ~MetalCagraIndex() {
+    [queries release];
     [search release];
     [distances release];
     [ids release];
@@ -1942,16 +1974,25 @@ void cagra_add_reverse_edges(std::uint32_t* graph, std::uint32_t n,
 }
 
 Rcpp::List metal_cagra_search(MetalCagraIndex& index, std::uint32_t first,
-    std::uint32_t count) {
-  if (first >= index.n || count == 0 || count > index.capacity ||
-      count > index.n - first) Rcpp::stop("Invalid Metal CAGRA query batch");
+    std::uint32_t count, id<MTLBuffer> queries = nil,
+    std::uint32_t reference_offset = 0) {
+  const bool external = queries != nil;
+  if (count == 0 || count > index.capacity ||
+      (!external && (first >= index.n || count > index.n - first))) {
+    Rcpp::stop("Invalid Metal CAGRA query batch");
+  }
   const auto profile = metal_cagra_search_profile(index);
+  if (external && 16 + profile.steps * index.width * index.degree >
+      index.visit_slots) {
+    Rcpp::stop("External Metal CAGRA search exceeds the visited table");
+  }
   using Clock = std::chrono::steady_clock;
   const auto started = Clock::now();
   @autoreleasepool {
     MetalKnnState& state = metal_knn_state();
     const std::uint32_t params[] = {index.n, index.p, index.k, index.degree,
-      profile.queue, index.width, profile.steps, first, index.visit_slots};
+      profile.queue, index.width, profile.steps, first, index.visit_slots,
+      reference_offset, external ? 1u : 0u};
     id<MTLCommandBuffer> command = [state.queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     [encoder setComputePipelineState:index.search];
@@ -1961,6 +2002,7 @@ Rcpp::List metal_cagra_search(MetalCagraIndex& index, std::uint32_t first,
     [encoder setBuffer:index.distances offset:0 atIndex:3];
     [encoder setBuffer:index.visits offset:0 atIndex:4];
     [encoder setBytes:params length:sizeof(params) atIndex:5];
+    [encoder setBuffer:(external ? queries : index.data) offset:0 atIndex:6];
     const auto scratch = index.width * index.degree *
       (sizeof(float) + sizeof(std::uint32_t));
     [encoder setThreadgroupMemoryLength:scratch atIndex:0];
@@ -1989,7 +2031,9 @@ Rcpp::List metal_cagra_search(MetalCagraIndex& index, std::uint32_t first,
       Rcpp::Named("distances") = out_values, Rcpp::Named("exact") = false,
       Rcpp::Named("search_seconds") = search_seconds,
       Rcpp::Named("queue") = profile.queue, Rcpp::Named("steps") = profile.steps,
-      Rcpp::Named("backend_used") = "faissr_native_metal_cagra_file");
+      Rcpp::Named("backend_used") = external ?
+        "faissr_native_metal_cagra_file_query" :
+        "faissr_native_metal_cagra_file");
   }
 }
 
@@ -2646,7 +2690,7 @@ Rcpp::List metal_cagra_build(MetalKnnState& state, id<MTLBuffer> points,
       index->degree);
   }
   const auto finished = Clock::now();
-  index->search = make_pipeline(state.device, state.library, @"cagra_search_self");
+  index->search = make_pipeline(state.device, state.library, @"cagra_search_graph");
   index->ids = [metal_shared_buffer(state.device,
     index->capacity * index->k * sizeof(int)) retain];
   index->distances = [metal_shared_buffer(state.device,
@@ -3441,6 +3485,54 @@ double faissr_metal_file_tiled_workspace(int rows, int columns, int k,
   return metal_cagra_file_plan(rows, columns, k, target, limit, false).bytes;
 }
 
+Rcpp::List faissr_metal_file_cagra_group_resources(int rows, int columns,
+    int k, double target, double limit) {
+  if (!std::isfinite(limit) || !metal_cagra_tiled_enabled(true) ||
+      !faissr_metal::cagra_shape_supported(rows, columns, k)) {
+    return Rcpp::List::create();
+  }
+  @autoreleasepool {
+    id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
+    constexpr auto minimum = faissr_metal::kTiledMinRows;
+    constexpr std::uint64_t degree_change = 5000000;
+    const auto small_degree = faissr_metal::cagra_graph_degree(
+      minimum, columns, k, target, true);
+    const auto large_degree = faissr_metal::cagra_graph_degree(
+      degree_change, columns, k, target, true);
+    if (!metal_cagra_tiled_plan(device, minimum, columns, small_degree,
+                               limit, false).tile_rows) {
+      return Rcpp::List::create();
+    }
+    const double available = std::min(limit,
+      static_cast<double>([device recommendedMaxWorkingSetSize])) -
+      metal_current_allocated_bytes(device);
+    if (!std::isfinite(available) || available < 1) return Rcpp::List::create();
+    const auto plan = faissr_metal::metal_cagra_group_plan({
+      static_cast<std::uint64_t>(rows), static_cast<std::uint32_t>(columns),
+      static_cast<std::uint32_t>(k), static_cast<std::uint64_t>(available),
+      static_cast<std::uint64_t>([device maxBufferLength]),
+      small_degree, large_degree, degree_change, faissr_metal::kMetalCagraRowLimit,
+      metal_cagra_tiled_row_limit()});
+    if (plan.kind != faissr_metal::MetalCagraPlanKind::grouped) {
+      return Rcpp::List::create();
+    }
+    const auto group = plan.group(0);
+    constexpr auto batch = faissr_metal::kMetalCagraQueryRows;
+    return Rcpp::List::create(
+      Rcpp::_["n_shards"] = static_cast<int>(plan.groups),
+      Rcpp::_["reference_chunk_rows"] = static_cast<int>(group.rows),
+      Rcpp::_["chunk_rows"] = static_cast<int>(batch),
+      Rcpp::_["output_bytes"] = static_cast<double>(plan.graph_bytes),
+      Rcpp::_["device_bytes_estimate"] = static_cast<double>(plan.build_bytes),
+      Rcpp::_["host_batch_bytes_estimate"] =
+        static_cast<double>(faissr_metal::metal_group_host_batch(columns, k)),
+      Rcpp::_["unified_peak_bytes_estimate"] = static_cast<double>(plan.peak_bytes),
+      Rcpp::_["search_and_merge_bytes_estimate"] =
+        static_cast<double>(plan.search_and_merge_bytes),
+      Rcpp::_["memory_limit_bytes"] = limit);
+  }
+}
+
 Rcpp::List faissr_metal_file_cagra_build_impl(int rows, int columns, int k,
     double target, double limit, const std::function<void(float*)>& read) {
   const double reference = 4.0 * rows * columns;
@@ -3467,6 +3559,7 @@ Rcpp::List faissr_metal_file_cagra_build_impl(int rows, int columns, int k,
   input.ncol = columns;
   Rcpp::List out = faissr_metal_knn_float_impl(std::move(input), k,
     "cagra", "euclidean", target, std::chrono::steady_clock::now(), read, tiled);
+  metal_cagra_pointer(out["pointer"])->file_memory_limit = limit;
   out["reference_bytes"] = reference;
   if (!tiled.tile_rows) out["device_bytes_estimate"] = estimate;
   out["host_batch_bytes_estimate"] =
@@ -3477,6 +3570,48 @@ Rcpp::List faissr_metal_file_cagra_build_impl(int rows, int columns, int k,
 Rcpp::List faissr_metal_file_cagra_search_impl(SEXP pointer, int first, int count) {
   if (first < 1 || count < 1) Rcpp::stop("Invalid Metal CAGRA query range");
   return metal_cagra_search(*metal_cagra_pointer(pointer), first - 1, count);
+}
+
+Rcpp::List faissr_metal_file_cagra_query_impl(SEXP pointer, int columns,
+    int first, int count, int reference_first,
+    const std::function<void(float*)>& read) {
+  auto& index = *metal_cagra_pointer(pointer);
+  if (columns != static_cast<int>(index.p) || first < 1 || count < 1 ||
+      count > static_cast<int>(index.capacity) || reference_first < 1 ||
+      static_cast<std::uint64_t>(reference_first) + index.n - 1 > INT_MAX) {
+    Rcpp::stop("External Metal CAGRA query has an invalid shape or range");
+  }
+  using Clock = std::chrono::steady_clock;
+  const auto started = Clock::now();
+  @autoreleasepool {
+    id<MTLDevice> device = metal_knn_state().device;
+    if (index.queries == nil) {
+      const auto bytes = static_cast<std::size_t>(index.capacity) *
+        index.p * sizeof(float);
+      const auto budget = std::min(index.file_memory_limit,
+        static_cast<double>([device recommendedMaxWorkingSetSize]));
+      const auto allocated = metal_current_allocated_bytes(device);
+      if (!std::isfinite(allocated) || bytes > [device maxBufferLength] ||
+          allocated + bytes > budget) {
+        Rcpp::stop("External Metal CAGRA query staging exceeds its memory cap");
+      }
+      id<MTLBuffer> buffer = metal_shared_buffer(device, bytes);
+      if (allocated + static_cast<double>([buffer allocatedSize]) > budget) {
+        Rcpp::stop("External Metal CAGRA query staging exceeds its memory cap");
+      }
+      index.queries = [buffer retain];
+    }
+    read(static_cast<float*>([index.queries contents]));
+    const double read_seconds = std::chrono::duration<double>(
+      Clock::now() - started).count();
+    auto result = metal_cagra_search(index, first - 1, count, index.queries,
+      static_cast<std::uint32_t>(reference_first - 1));
+    result["index_reused"] = true;
+    result["query_read_seconds"] = read_seconds;
+    result["query_staging_bytes"] =
+      static_cast<double>([index.queries allocatedSize]);
+    return result;
+  }
 }
 
 void faissr_metal_file_cagra_release_impl(SEXP pointer) {
