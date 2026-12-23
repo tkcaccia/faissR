@@ -685,7 +685,7 @@ if [ "${FAISSR_USE_CUVS_COMPACT:-0}" = "1" ]; then
 COMPACT_CUVS_HOST_OPT = \$(foreach opt,\$(filter -O%,\$(CXXFLAGS)),\
 -Xcompiler \$(opt))
 
-nn_cuvs_compact.o: nn_cuvs_compact.cpp nn_cagra_compact.hpp nn_cagra_rerank.hpp
+nn_cuvs_compact.o: nn_cuvs_compact.cpp nn_cagra_compact.hpp nn_cagra_rerank.hpp nn_cagra_owner_cuda.hpp
 	\$(NVCC) \$(COMPACT_CUVS_HOST_OPT) \$(CUDA_NVCCFLAGS) \\
 	  -Xcompiler -fopenmp -DRAFT_SYSTEM_LITTLE_ENDIAN=1 $cuvs_cppflags \\
 	  -c \$< -o \$@

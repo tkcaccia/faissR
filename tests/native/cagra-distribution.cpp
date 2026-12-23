@@ -1,4 +1,4 @@
-#include "../../src/nn_cagra_distribution.hpp"
+#include "../../src/nn_cagra_owner.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -66,6 +66,65 @@ int main() {
     hw.free.resize(ranks, 94 * gib);
     assert(plan().selected == "sharded");
   }
+  // Identical width and queue can correspond to several recall targets.
+  hw.free.resize(2);
+  auto control = plan();
+  for (double target : {0.90, 0.95, 0.999, std::nextafter(0.99, 0.),
+                        std::numeric_limits<double>::quiet_NaN()}) {
+    auto checked = control;
+    assert(!owner_admit(checked, work, true, true, target));
+    assert(checked.host == control.host && checked.device == control.device &&
+           checked.query_bytes == control.query_bytes);
+  }
+  auto enabled = control;
+  assert(owner_admit(enabled, work, true, true, 0.99));
+  assert(!owner_admit(control, work, true, false, 0.99));
+  assert(!owner_admit(control, work, false, true, 0.99));
+  // Reuse requires both budgets, actual device headroom and calibrated
+  // hardware. Any rejection leaves the original sharded plan usable.
+  const auto admits = [&](bool expected) {
+    auto candidate = plan();
+    const auto base = candidate;
+    assert(owner_admit(candidate, work, true, true, 0.99) == expected);
+    if (!expected) {
+      assert(candidate.host == base.host && candidate.device == base.device &&
+             candidate.query_bytes == base.query_bytes);
+    }
+  };
+  const auto original = work;
+  work.host_budget = enabled.host;
+  work.device_budget = enabled.device;
+  admits(true);
+  work.host_budget -= 1;
+  admits(false);
+  work.host_budget += 1;
+  work.device_budget -= 1;
+  admits(false);
+  work = original;
+  hw.free.back() = (enabled.device - 1) / 0.9;
+  admits(false);
+  hw.free.back() = 94 * gib;
+  hw.min_sm_ghz = 0;
+  admits(false);
+  hw.min_sm_ghz = 450;
+  work.n = 4 * work.batch - 1;
+  admits(false);
+  ++work.n;
+  admits(true);
+  work.p = 60;
+  admits(false);
+  work.p = 64;
+  admits(true);
+  work.p = 97;
+  admits(false);
+  work.p = 128;
+  admits(true);
+  work.p = 132;
+  admits(false);
+  work = original;
+  work.assembly_workers = 1;
+  admits(false);
+  work = original;
   work.n = 50000000;
   hw.free = free;
   // More graph exploration favors a pair of query groups, and then full

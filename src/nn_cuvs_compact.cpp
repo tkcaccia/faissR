@@ -643,3 +643,114 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
 }
 
 } // namespace faissr
+
+#include "nn_cagra_owner_cuda.hpp"
+#if defined(FAISSR_CAGRA_OWNER_2606)
+namespace faissr {
+void build_owner_graph(const float* data, int rows, int features,
+                       std::vector<std::uint32_t>& raw,
+                       std::vector<std::uint32_t>& pruned) {
+  namespace nd = cuvs::neighbors::nn_descent;
+  constexpr auto metric = cuvs::distance::DistanceType::L2Expanded;
+  if (!data || rows <= 96 || features < 1 || features > 128)
+    throw std::invalid_argument("Unsupported CAGRA owner shape");
+  raw.resize(std::size_t(rows) * 64);
+  raft::resources res;
+  nd::index_params params(64, metric);
+  if (params.intermediate_graph_degree != 96)
+    throw std::runtime_error("Unexpected NN-descent construction degree");
+  params.max_iterations = 20;
+  params.return_distances = false;
+  auto input = raft::make_device_matrix_view<const float, int64_t>(
+    data, rows, features);
+  auto graph = raft::make_host_matrix_view<uint32_t, int64_t>(
+    raw.data(), rows, 64);
+  {
+    auto index = nd::build(res, params, input, graph);
+    raft::resource::sync_stream(res);
+    if (index.size() != unsigned(rows) || index.graph_degree() != 64 ||
+        index.metric() != metric || index.graph().data_handle() != raw.data() ||
+        index.distances()) throw std::runtime_error("Invalid NN-descent graph");
+  }
+  for (auto id : raw) if (id >= unsigned(rows))
+    throw std::runtime_error("Invalid NN-descent owner ID");
+  // optimize accepts a mutable graph view, so protect the original neighbor IDs.
+  auto copy = raw;
+  pruned.resize(std::size_t(rows) * 32);
+  auto source = raft::make_host_matrix_view<uint32_t, int64_t>(
+    copy.data(), rows, 64);
+  auto out = raft::make_host_matrix_view<uint32_t, int64_t>(
+    pruned.data(), rows, 32);
+  cuvs::neighbors::cagra::helpers::optimize(res, source, out);
+  raft::resource::sync_stream(res);
+  for (auto id : pruned) if (id >= unsigned(rows))
+    throw std::runtime_error("Invalid pruned CAGRA owner ID");
+}
+
+namespace {
+__global__ void rank_own_rows(const float* x, const uint32_t* graph, int first,
+    int count, int p, int64_t* result, float* distance) {
+  constexpr unsigned mask = 0xffffffffu;
+  const int row = blockIdx.x * blockDim.y + threadIdx.y, lane = threadIdx.x;
+  if (row >= count) return;
+  __shared__ float distances[8][64];
+  __shared__ uint32_t ids[8][64];
+  auto d = distances[threadIdx.y];
+  auto j = ids[threadIdx.y];
+  const auto q = x + std::size_t(first + row) * p;
+  float v[4]{};
+  #pragma unroll
+  for (int t = 0; t < 4; ++t)
+    if (lane + 32*t < p) v[t] = q[lane + 32*t];
+  for (int k = 0; k < 64; ++k) {
+    const auto id = graph[row*64 + k];
+    const auto ref = x + std::size_t(id) * p;
+    float sum = 0;
+    #pragma unroll
+    for (int t = 0; t < 4; ++t) if (lane + 32*t < p) {
+      const float diff = ref[lane + 32*t] - v[t];
+      sum += diff * diff;
+    }
+    for (int w = 16; w; w >>= 1) sum += __shfl_down_sync(mask, sum, w);
+    if (!lane) { d[k] = sum; j[k] = id; }
+  }
+  __syncwarp();
+  for (int m = 2; m <= 64; m <<= 1) for (int w = m/2; w; w >>= 1) {
+    const int a = (lane / w) * (2*w) + lane%w, b = a + w;
+    const float da = d[a], db = d[b];
+    const auto ja = j[a], jb = j[b];
+    const bool greater = da > db || (da == db && ja > jb);
+    if (greater != bool(a&m)) {
+      d[a] = db; d[b] = da; j[a] = jb; j[b] = ja;
+    }
+    __syncwarp();
+  }
+  // A repeated candidate must not consume one of the 31 output slots.
+  int valid = 0;
+  for (int pass = 0; pass < 2; ++pass) {
+    const int index = 32*pass + lane;
+    const bool keep = !index || j[index] != j[index-1];
+    const auto bits = __ballot_sync(mask, keep);
+    const int at = valid + __popc(bits & ((1u << lane)-1));
+    if (keep && at < 31) {
+      result[row*31+at] = j[index];
+      distance[row*31+at] = d[index];
+    }
+    valid += __popc(bits);
+  }
+  if (lane >= valid && lane < 31) {
+    result[row*31+lane] = -1;
+    distance[row*31+lane] = 0;
+  }
+}
+}
+
+cudaError_t rank_owner_graph(const float* x, const uint32_t* graph, int first,
+    int count, int n, int p, int64_t* ids, float* d) {
+  if (!x || !graph || !ids || !d || first < 0 || count < 1 || count > 4096 ||
+      p < 1 || p > 128 || first > n - count) return cudaErrorInvalidValue;
+  rank_own_rows<<<(count+7)/8, dim3(32,8)>>>(x, graph, first, count, p, ids, d);
+  return cudaGetLastError();
+}
+} // namespace faissr
+#endif

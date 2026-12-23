@@ -1,5 +1,11 @@
 # faissR 0.1.3
 
+- For eligible resident two-GPU CUDA self-searches, reuse NN-descent
+  candidates on the GPU that owns each query and search the other shard
+  with CAGRA. Automatic selection checks the recall tier, graph settings
+  and memory budgets. This requires the cuVS 26.06 C++ build. The
+  distribution plan records whether candidate reuse was selected.
+
 - Split the requested CPU worker budget across concurrent CUDA CAGRA
   index builds. If there are fewer workers than partitions, build
   partitions in successive groups. Report the group sizes and timings.

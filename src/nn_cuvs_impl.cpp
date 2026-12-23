@@ -24,6 +24,12 @@
 #include "nn_cagra_search_worker.hpp"
 
 #include <cuda_runtime.h>
+#ifdef FAISSR_HAS_CUVS_COMPACT
+#include "nn_cagra_owner_cuda.hpp"
+#ifdef FAISSR_CAGRA_OWNER_2606
+#include "nn_cagra_owner.hpp"
+#endif
+#endif
 #include <cuvs/core/c_api.h>
 #if defined(__has_include)
 #  if __has_include(<cuvs/cluster/kmeans.h>)
@@ -1169,6 +1175,10 @@ struct FileCagraIndex {
   DeviceBuffer dataset;
   // cuvsCagraIndexFromArgs borrows device arrays until index destruction.
   DeviceBuffer replica_graph;
+#ifdef FAISSR_CAGRA_OWNER_2606
+  std::vector<uint32_t> owner_ids;
+  DeviceBuffer owner_tile;
+#endif
   CagraIndex index;
   CagraSearchParams search;
   DeviceBuffer labels;
@@ -1225,11 +1235,15 @@ struct FileCagraBuild {
   double build_seconds;
 };
 
+#ifdef FAISSR_CAGRA_OWNER_2606
+void install_owner_graph(FileCagraIndex& index);
+#endif
+
 FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
     faissr::CagraLimits limit, int width, int queue, int nn_descent_niter,
     int graph_degree, int intermediate_degree,
     const std::function<void(int, int, float*)>& read, bool check_interrupt,
-    bool external = false) {
+    bool external = false, bool reuse = false) {
   using Clock = std::chrono::steady_clock;
   if (graph_degree < 1 || graph_degree > intermediate_degree ||
       n <= intermediate_degree || p < 1 || k < 1 || k >= n ||
@@ -1237,8 +1251,13 @@ FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
       width < 1 || queue <= k) {
     throw std::runtime_error("Invalid file-backed CAGRA index or search dimensions");
   }
-  const auto capacity = faissr::cagra_capacity(n, p, k, batch,
+  auto capacity = faissr::cagra_capacity(n, p, k, batch,
     graph_degree, intermediate_degree);
+#ifdef FAISSR_CAGRA_OWNER_2606
+  if (reuse) capacity.device_bytes += faissr::owner_extra_device(n, batch);
+#else
+  if (reuse) throw std::logic_error("Unsupported cuVS owner graph");
+#endif
   const double device_bytes = capacity.device_bytes +
     (external ? 4.0 * batch * p : 0);
   if (!std::isfinite(limit.device) || limit.device < device_bytes ||
@@ -1271,20 +1290,27 @@ FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
     }
   }
   const auto build_start = Clock::now();
-  int64_t shape[] = {n, p};
-  auto tensor = make_tensor(handle->dataset.get(), shape, 2, kDLCUDA, kDLFloat, 32);
-  tensor.dl_tensor.device.device_id = device;
-  CagraIndexParams config;
-  config.get()->metric = L2Expanded;
-  config.get()->graph_degree = graph_degree;
-  config.get()->intermediate_graph_degree = intermediate_degree;
-  config.get()->build_algo = nn_descent_niter > 0 ? NN_DESCENT : IVF_PQ;
-  if (nn_descent_niter > 0) {
-    config.get()->nn_descent_niter = static_cast<std::size_t>(nn_descent_niter);
+#ifdef FAISSR_CAGRA_OWNER_2606
+  if (reuse) {
+    install_owner_graph(*handle);
+  } else
+#endif
+  {
+    int64_t shape[] = {n, p};
+    auto tensor = make_tensor(handle->dataset.get(), shape, 2, kDLCUDA, kDLFloat, 32);
+    tensor.dl_tensor.device.device_id = device;
+    CagraIndexParams config;
+    config.get()->metric = L2Expanded;
+    config.get()->graph_degree = graph_degree;
+    config.get()->intermediate_graph_degree = intermediate_degree;
+    config.get()->build_algo = nn_descent_niter > 0 ? NN_DESCENT : IVF_PQ;
+    if (nn_descent_niter > 0) {
+      config.get()->nn_descent_niter = static_cast<std::size_t>(nn_descent_niter);
+    }
+    cuvs_check(cuvsCagraBuild(handle->resources.get(), config.get(), &tensor,
+      handle->index.get()), "cuvsCagraBuild(file-backed)");
+    cuda_sync("cuvsCagraBuild(file-backed) synchronize");
   }
-  cuvs_check(cuvsCagraBuild(handle->resources.get(), config.get(), &tensor,
-    handle->index.get()), "cuvsCagraBuild(file-backed)");
-  cuda_sync("cuvsCagraBuild(file-backed) synchronize");
   const auto end = Clock::now();
   handle->search.get()->search_width = static_cast<size_t>(width);
   handle->search.get()->itopk_size = static_cast<size_t>(queue);
@@ -1548,11 +1574,12 @@ List cuvs_file_cagra_set_search_impl(SEXP pointer, int width, int queue) {
     Rcpp::Named("queue") = queue);
 }
 
-List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
+static List build_cagra_group(int n, int p, int k, int batch,
     faissr::CagraLimits limit, int width, int queue, bool nn_descent,
     int graph_degree, int intermediate_degree,
     const std::vector<int>& devices, int merge_workers, int build_workers,
-    const std::function<void(std::size_t, int, int, float*)>& read) {
+    const std::function<void(std::size_t, int, int, float*)>& read,
+    bool reuse) {
   using Clock = std::chrono::steady_clock;
   int visible = 0;
   cuda_check(cudaGetDeviceCount(&visible), "cudaGetDeviceCount");
@@ -1613,7 +1640,7 @@ List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
         nn_descent_niter, graph_degree, intermediate_degree,
         [&](int first, int rows, float* out) {
           read(rank, shard.first + first, rows, out);
-        }, false, true);
+        }, false, true, reuse);
     },
     [&](int rank, std::future<FileCagraBuild>& future, bool last) {
       auto task = take_cagra_result(future);
@@ -1658,6 +1685,16 @@ List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
       Rcpp::Named("build_waves") = waves,
       Rcpp::Named("device_build_seconds") = build,
       Rcpp::Named("device_upload_seconds") = upload));
+}
+
+List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
+    faissr::CagraLimits limit, int width, int queue, bool nn_descent,
+    int graph_degree, int intermediate_degree,
+    const std::vector<int>& devices, int merge_workers, int build_workers,
+    const std::function<void(std::size_t, int, int, float*)>& read) {
+  return build_cagra_group(n, p, k, batch, limit, width, queue, nn_descent,
+    graph_degree, intermediate_degree, devices, merge_workers, build_workers,
+    read, false);
 }
 
 namespace {
@@ -2017,6 +2054,96 @@ struct CagraInterop {
 };
 
 using CagraArrays = CagraInterop<cuvsCagraIndex_t>;
+
+#ifdef FAISSR_CAGRA_OWNER_2606
+void install_owner_graph(FileCagraIndex& h) {
+  std::vector<uint32_t> pruned;
+  faissr::build_owner_graph(static_cast<float*>(h.dataset.get()),
+    h.n, h.p, h.owner_ids, pruned);
+  auto resource = h.resources.get();
+  h.replica_graph.reset(resource, pruned.size() * sizeof(uint32_t));
+  h.owner_tile.reset(resource, 64ULL * h.capacity * sizeof(uint32_t));
+  cuda_check(cudaMemcpy(h.replica_graph.get(), pruned.data(),
+    pruned.size()*sizeof(uint32_t), cudaMemcpyHostToDevice),
+    "Upload pruned CAGRA owner graph");
+  int64_t shape[] = {h.n, 32}, dims[] = {h.n, h.p};
+  auto graph = make_tensor(h.replica_graph.get(), shape, 2, kDLCUDA, kDLUInt, 32);
+  auto data = make_tensor(h.dataset.get(), dims, 2, kDLCUDA, kDLFloat, 32);
+  graph.dl_tensor.device.device_id = data.dl_tensor.device.device_id = h.device;
+  CagraArrays::restore(resource, &graph, &data, h.index.get());
+  cuda_sync("Import CAGRA owner graph");
+}
+
+void rank_local(FileCagraIndex& h, int first, int rows, faissr::CagraBatch& b) {
+  if (rows < 1 || rows > h.capacity || first < 0 || first > h.n - rows ||
+      h.owner_ids.size() != 64ULL*h.n)
+    throw std::runtime_error("Invalid CAGRA owner tile");
+  auto ids = static_cast<uint32_t*>(h.owner_tile.get());
+  cuda_check(cudaMemcpy(ids, h.owner_ids.data() + 64ULL*first, 256ULL*rows,
+    cudaMemcpyHostToDevice), "Transfer NN-descent owner candidates");
+  cuda_check(faissr::rank_owner_graph(static_cast<float*>(h.dataset.get()),
+    ids, first, rows, h.n, h.p, static_cast<int64_t*>(h.labels.get()),
+    static_cast<float*>(h.distances.get())), "Rank NN-descent owner candidates");
+  cuda_sync("Rank NN-descent owner candidates");
+  b.ids.resize(31ULL*rows);
+  b.distances.resize(b.ids.size());
+  cuda_check(cudaMemcpy(b.ids.data(), h.labels.get(),
+    b.ids.size()*sizeof(int64_t), cudaMemcpyDeviceToHost), "Owner IDs");
+  cuda_check(cudaMemcpy(b.distances.data(), h.distances.get(),
+    b.distances.size()*sizeof(float), cudaMemcpyDeviceToHost), "Owner distances");
+  for (int i = 0; i < rows; ++i) {
+    int valid = 0;
+    for (int j = 0; j < 31; ++j) {
+      const int pos = 31*i+j;
+      if (b.ids[pos] < 0) continue;
+      if (b.ids[pos] != first + i) ++valid;
+    }
+    if (valid < 30) throw std::runtime_error("Insufficient owner candidates");
+  }
+}
+
+template<class Write>
+CagraSearchTiming paired_search(FileCagraMultiIndex& index,
+    const ResidentCagraSource& source, bool overlap, Write write, List& proof) {
+  std::array<std::vector<float>, 2> staging;
+  std::array<const float*, 2> input{};
+  const auto result = faissr::owner_pairs(index.shards, index.batch,
+    index.merge_workers, overlap, [&](int q, int first, int count) {
+      if (source.row_major) {
+        input[q] = source.float_data + std::size_t(first)*source.p;
+      } else {
+        staging[q].resize(std::size_t(count)*source.p);
+        source.pack(first, count, staging[q].data());
+        input[q] = staging[q].data();
+      }
+    }, [&](int rank, int q, int first, int count, faissr::CagraBatch& b) {
+      auto& shard = *index.builds[rank].index;
+      cuda_check(cudaSetDevice(shard.device), "Select CAGRA owner search device");
+      if (rank == q) rank_local(shard, first, count, b);
+      else b = search_external_cagra(shard, input[q], count, std::move(b));
+    }, write, [] { Rcpp::checkUserInterrupt(); });
+  CagraSearchTiming timing(2);
+  timing.rows = source.n;
+  timing.read = result.read;
+  timing.search = result.search;
+  timing.merge = result.merge;
+  timing.overlap = result.overlap;
+  timing.merge_workers = result.workers;
+  for (int i = 0; i < 2; ++i) {
+    timing.device_seconds[i] = result.remote_s[i] + result.owner_s[i];
+    timing.query_bytes[i] = 4. * result.remote[i] * source.p;
+    timing.candidate_bytes[i] = 12. * 31 * source.n;
+  }
+  proof = timing.receipt();
+  const auto pair = [](auto x) { return Rcpp::NumericVector::create(x[0], x[1]); };
+  proof["device_cagra_search_rows"] = pair(result.remote);
+  proof["device_owner_rerank_rows"] = pair(result.reused);
+  proof["device_cagra_search_seconds"] = pair(result.remote_s);
+  proof["device_owner_rerank_seconds"] = pair(result.owner_s);
+  proof["device_owner_id_upload_bytes"] = 256. * pair(result.reused);
+  return timing;
+}
+#endif
 
 struct CagraGraphView {
   DLManagedTensor graph{};
@@ -2446,7 +2573,8 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
     int k, int width, int queue, bool nn_descent, int degree,
     int intermediate, int batch, int merge_workers, bool overlap_merge,
     double memory_limit, const std::string& output,
-    const std::string& distribution, int assembly_workers, double device_limit) {
+    const std::string& distribution, int assembly_workers, double device_limit,
+    double target_recall) {
   using Clock = std::chrono::steady_clock;
   const auto source = resident_cagra_source(data);
   const int n = source.n, p = source.p;
@@ -2467,9 +2595,19 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   const faissr::CagraWork work{n, p, k, batch, degree, intermediate, width, queue,
     nn_descent ? cagra_nn_descent_iterations() : 0, merge_workers,
     assembly_workers, memory_limit - reserved, device_limit};
-  const auto plan = faissr::cagra_distribution_plan(distribution,
+  auto plan = faissr::cagra_distribution_plan(distribution,
     CagraArrays::available, work, hardware);
-  const auto admission = cagra_distribution_receipt(distribution, plan, hardware);
+#ifdef FAISSR_CAGRA_OWNER_2606
+  const bool reuse = faissr::owner_admit(plan, work, CagraArrays::available,
+    distribution == "auto", target_recall);
+#else
+  constexpr bool reuse = false;
+#endif
+  auto admission = cagra_distribution_receipt(distribution, plan, hardware);
+  if (std::isfinite(target_recall)) {
+    admission["target_recall"] = target_recall;
+    admission["owner_reuse"] = reuse;
+  }
   if (plan.selected == "replicated") {
     List out = cuvs_replicated_cagra_self(source, devices, free, k, width, queue,
       nn_descent, degree, intermediate, batch, memory_limit - reserved,
@@ -2481,19 +2619,22 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   const bool hybrid = plan.selected == "hybrid";
   const std::vector<int> builders(devices.begin(), devices.begin() + plan.shards);
   merge_workers = plan.workers;
-  List built = cuvs_file_cagra_multi_build_impl(n, p, k, batch,
-    memory_limit - reserved, width, queue, nn_descent, degree, intermediate,
+  List built = build_cagra_group(n, p, k, batch,
+    {work.host_budget, reuse ? device_limit : work.host_budget}, width, queue,
+    nn_descent, degree, intermediate,
     builders, merge_workers, assembly_workers,
     [&](std::size_t, int first, int count, float* staging) {
       source.read(first, count, staging);
-    });
+    }, reuse);
   SEXP pointer = built["pointer"];
   std::unique_ptr<FileCagraMultiIndex> index(&file_cagra_multi_pointer(pointer));
   R_ClearExternalPtr(pointer);
   index->merge_headroom = work.host_budget - plan.host;
   built["distribution_plan"] = admission;
   built["host_workspace_required_bytes"] = plan.host;
-  built["overlap_batch_rows"] = index->can_overlap() ? 2 * batch : batch;
+  // The owner plan already charged both pairs of result banks and staging.
+  built["overlap_batch_rows"] = reuse ? (overlap_merge ? 4 : 2) * batch :
+    (index->can_overlap() ? 2 * batch : batch);
   std::unique_ptr<FileCagraMultiIndex> second;
   if (hybrid) {
     second = copy_cagra_group(*index, devices, free, degree,
@@ -2514,7 +2655,7 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
     set_distance_value(numeric_data, float_data, slot, squared, false,
       float_output);
   };
-  overlap_merge = overlap_merge && index->can_overlap();
+  overlap_merge = overlap_merge && (reuse || index->can_overlap());
   const auto search_group = [&](FileCagraMultiIndex& group,
       faissr::CagraShard range, CagraHybridDispatch* dispatch) {
     return run_cagra_merge(group, range.first, range.rows, n, range.first,
@@ -2529,7 +2670,11 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   };
   List receipt;
   const auto started = Clock::now();
-  const auto timing = hybrid ?
+  const auto timing =
+#ifdef FAISSR_CAGRA_OWNER_2606
+    reuse ? paired_search(*index, source, overlap_merge, write, receipt) :
+#endif
+    hybrid ?
     search_hybrid_cagra(*index, *second, assembly_workers, search_group,
                         receipt) :
     search_group(*index, {0, n}, nullptr);
@@ -2558,7 +2703,7 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   built["query_merge_overlap_enabled"] = overlap_merge;
   built["query_search_and_merge_seconds"] = total;
   built["graph_assembly_seconds"] = timing.merge;
-  built["search_timing"] = hybrid ? receipt : timing.receipt();
+  built["search_timing"] = (reuse || hybrid) ? receipt : timing.receipt();
   built["input_bytes"] = source.bytes();
   built["output_bytes"] = result_bytes;
   built["full_host_input_copy"] = false;
@@ -2587,6 +2732,16 @@ extern "C" SEXP faissR_cuvs_multi_cagra_v1(SEXP arguments) {
     Rcpp::as<int>(request["merge_workers"]) : 1;
   const bool overlap_merge = !request.containsElementNamed("overlap_merge") ||
     Rcpp::as<bool>(request["overlap_merge"]);
+  // Earlier v1 clients did not send this field. Keep their original search.
+  double target_recall = NA_REAL;
+  if (request.containsElementNamed("target_recall")) {
+    SEXP value = request["target_recall"];
+    if (TYPEOF(value) != REALSXP || Rf_xlength(value) != 1)
+      Rcpp::stop("Expected a single numeric CAGRA recall target");
+    target_recall = REAL(value)[0];
+    if (!(target_recall > 0 && target_recall <= 1))
+      Rcpp::stop("Invalid CAGRA recall target");
+  }
   return cuvs_multi_cagra_self_impl(
     request["data"], devices, Rcpp::as<int>(request["k"]),
     Rcpp::as<int>(request["width"]),
@@ -2599,7 +2754,7 @@ extern "C" SEXP faissR_cuvs_multi_cagra_v1(SEXP arguments) {
       Rcpp::as<int>(request["assembly_workers"]) : merge_workers,
     request.containsElementNamed("device_limit_bytes") ?
       Rcpp::as<double>(request["device_limit_bytes"]) :
-      std::numeric_limits<double>::max());
+      std::numeric_limits<double>::max(), target_recall);
   END_RCPP
 }
 
