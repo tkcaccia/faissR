@@ -107,6 +107,38 @@ headers and libraries discovered by `configure`.
   C-callable entry point is also registered so downstream C++ packages can
   request the same float32 KNN result format without routing through the R
   wrappers.
+- Resident multi-GPU CAGRA self-search through fastEmbedR chooses a
+  distribution automatically. Each reference shard is built once. With
+  sharding, all queries search every shard. In hybrid mode, two equal groups
+  of at least two devices hold the same shards and split the query rows.
+  With replication, each card holds the complete index and processes a
+  disjoint range of queries. Replication requires cuVS graph export and import.
+  A shared CPU worker budget bounds candidate assembly in every mode.
+  The planner reserves input, results and host workspace before construction.
+  It checks the largest shard and any external query buffer against both the
+  configured device budget and 90% of the least free VRAM among selected GPUs.
+  These checks use allocation estimates. cuVS may require additional scratch.
+  For NN-descent, the planner compares construction and search work, available
+  compute and copy traffic. It favors sharding when scores differ by less
+  than 10%, when telemetry is missing or for small query ranges, provided
+  the shards fit. The scores are scheduling heuristics, not timings.
+  For matched tests, `options(faissR.cuvs_cagra_distribution = "sharded")`,
+  `"hybrid"` or `"replicated"` requires the chosen route to pass the same
+  checks. Setting `"auto"` restores automatic selection.
+  The `distribution_plan` receipt records the request, decision, estimates
+  and work scores. Query uploads and candidate downloads in `search_timing`
+  report per-card logical bytes, excluding index construction and copies.
+  Inspect `distribution`, `index_build_count`, `index_replication_seconds`,
+  `replication_bytes` (logical payload), and `search_timing$device_query_rows`.
+  In replicated mode, `n.cores` limits concurrent CPU assembly while all
+  requested GPUs can search. The limit is recorded as
+  `search_timing$assembly_cpu_worker_limit`.
+  Replicated query counts sum to the row count. In hybrid mode, inspect
+  `search_timing$device_query_first` (one-based) and `shard_rows` per device.
+  Query counts sum to the row count times the number of independent shards.
+  Measure recall against exact queries for each
+  distribution because their approximate indexes differ. This setting
+  does not affect file-backed CAGRA or single-device fits.
 - GPU-resident exact KNN output for downstream CUDA consumers:
   `nn_gpu()` returns a `faissR_gpu_knn` object whose `indices_ptr` and
   `distances_ptr` remain on the CUDA device as int32 and float32 buffers.

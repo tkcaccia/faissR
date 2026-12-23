@@ -1,3 +1,5 @@
+# Native request supports automatic, capped multi-GPU index distribution.
+cuvs_cagra_distribution_version <- 1L
 cuvs_cagra_max_batch_rows <- 4096L
 
 cuvs_cagra_wide_params <- function(target_recall, width4, nn_descent = FALSE) {

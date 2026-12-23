@@ -7,6 +7,10 @@ namespace faissr {
 
 constexpr int cagra_max_batch_rows = 4096;
 
+inline double cagra_host_workspace(int n, int p, int k) {
+  return n * std::max(22.0 * (1ULL << 30) / 1e7, 8.0 * p + 12.0 * k);
+}
+
 struct CagraCapacity {
   double reference_bytes;
   double device_bytes;
