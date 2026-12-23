@@ -63,6 +63,7 @@ int merge_row(Id* ids, float* values, const Rcpp::IntegerMatrix& indices,
     }
     candidates.emplace_back(values[rank], id);
   }
+  const auto retained = candidates.size();
   for (int rank = 0; rank < indices.ncol(); ++rank) {
     const int local = indices(row, rank);
     const double distance = distances(row, rank);
@@ -80,11 +81,21 @@ int merge_row(Id* ids, float* values, const Rcpp::IntegerMatrix& indices,
                               static_cast<Id>(id));
     }
   }
-  std::sort(candidates.begin(), candidates.end());
+  // Each shard normally supplies a ranked row and the previous pass wrote
+  // a ranked top-k. Merge only the prefix needed for k distinct neighbors.
+  // Keep a fallback for unordered shard output and float32 rounding ties.
+  auto previous = candidates.begin();
+  const auto split = previous + retained;
+  auto incoming = split;
+  const auto end = candidates.end();
+  if (!std::is_sorted(previous, split)) std::sort(previous, split);
+  if (!std::is_sorted(incoming, end)) std::sort(incoming, end);
   std::fill(seen.begin(), seen.end(), 0);
   const auto mask = seen.size() - 1;
   int selected = 0;
-  for (const auto& [distance, id] : candidates) {
+  while (previous != split || incoming != end) {
+    const auto& [distance, id] = (incoming == end ||
+      (previous != split && *previous <= *incoming)) ? *previous++ : *incoming++;
     // Only the selected IDs enter this table. It stays at most half full.
     auto cell = ((id * 11400714819323198485ULL) >> 32) & mask;
     while (seen[cell] && seen[cell] != id) cell = (cell + 1) & mask;

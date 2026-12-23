@@ -80,6 +80,39 @@ test_that("private shard merge preserves exact IDs and distances", {
         size = 4L, endian = "little"), nrow = 2L, byrow = TRUE)
     expect_equal(self_ids, rbind(c(3L, 4L), c(3L, 4L)))
 
+    # Merge ordered rows, an out-of-order tie after conversion to float32,
+    # repeated IDs and a replacement for an existing neighbor. Both halves
+    # must still be checked even when the first k items are already known.
+    merge_paths <- paste0(tempfile(), c(".indices.u32", ".distances.f32"))
+    on.exit(unlink(merge_paths), add = TRUE)
+    left <- list(indices_path = merge_paths[[1L]],
+        distances_path = merge_paths[[2L]],
+        indices = rbind(1:5, 1:5, 1:5),
+        distances = rbind(c(0, 2, 4, 6, 8), c(0, 1, 2, 3, 4),
+                          c(1, 2, 3, 4, 5)),
+        query_first = 1, shard_first = 1, shard_rows = 5,
+        n_vertices = 10, k = 4L, first_shard = TRUE,
+        n_queries = 3, exclude_self = FALSE)
+    faissR_test_merge_shard(left)
+    right <- left
+    right$first_shard <- FALSE
+    right$shard_first <- 6
+    right$indices <- rbind(1:5, c(4L, 1L, 2L, 3L, 5L),
+                            c(3L, 3L, 4L, 1L, 2L))
+    right$distances <- rbind(c(1, 3, 5, 7, 9), c(1, 1 + 2^-26, 5, 6, 7),
+                              c(.25, .5, .5, 1, 1))
+    faissR_test_merge_shard(right)
+    read_ids <- function() matrix(readBin(merge_paths[[1L]], integer(),
+        n = 12L, size = 4L), nrow = 3L, byrow = TRUE)
+    expect_equal(read_ids(), rbind(c(1, 6, 2, 7), c(1, 2, 6, 9),
+                                    c(8, 9, 1, 6)))
+    right$distances[1L, ] <- c(.5, 3, 5, 7, 9)
+    faissR_test_merge_shard(right)
+    expect_equal(readBin(merge_paths[[2L]], numeric(), n = 4L, size = 4L),
+        c(0, .5, 2, 3))
+    right$distances[1L, 5L] <- Inf
+    expect_error(faissR_test_merge_shard(right), "invalid neighbor")
+
     wide_paths <- paste0(tempfile(),
         c(".indices.u64.part", ".distances.f32.part"))
     on.exit(unlink(wide_paths), add = TRUE)
