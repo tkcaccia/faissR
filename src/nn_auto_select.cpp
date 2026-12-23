@@ -1414,6 +1414,22 @@ double cuda_cagra_host_bytes_per_row(int p, int k) {
   return std::max(22 * cagra_gib / 1e7, 8.0 * p + 12.0 * k);
 }
 
+// Older callers have a single ceiling for both resources. The paired
+// request is sent only for separate file-backed CUDA RAM and VRAM limits.
+faissr::CagraLimits cuda_cagra_limits(const List& request, double shared,
+                                      double free) {
+  if (!request.containsElementNamed("cuda_file_limits")) return shared;
+  NumericVector caps = request["cuda_file_limits"];
+  if (caps.size() != 2 || !caps.containsElementNamed("ram") ||
+      !caps.containsElementNamed("vram"))
+    stop("Invalid file-backed CUDA memory limits.");
+  const double host = caps["ram"], device = caps["vram"];
+  if (!finite1(host) || host <= 0 || !(device > 0) ||
+      std::min(host, device) != shared)
+    stop("Invalid file-backed CUDA memory limits.");
+  return {std::floor(host), std::floor(finite1(device) ? device : free)};
+}
+
 int cuda_cagra_file_batch(int fallback) {
   const SEXP option = Rf_GetOption1(
     Rf_install("faissR.cuvs_cagra_file_search"));
@@ -1447,9 +1463,10 @@ List cuda_cagra_shard_plan(const List& request, std::uint64_t n, int p, int k) {
     stop("Invalid reference-shard row limit for CUDA CAGRA.");
   }
   const double query_bytes = 4.0 * p * batch;
-  const double limit = std::min(free, memory);
+  const auto budgets = cuda_cagra_limits(request, memory, free);
+  const double limit = std::min(free, budgets.device);
   const double host_budget = finite1(host) ?
-    std::min(host, memory) : memory;
+    std::min(host, budgets.host) : budgets.host;
   const double host_row_bytes = cuda_cagra_host_bytes_per_row(p, k);
   const double host_rows = std::floor(host_budget / host_row_bytes);
   if (host_rows <= intermediate) {
@@ -1474,16 +1491,21 @@ List cuda_cagra_shard_plan(const List& request, std::uint64_t n, int p, int k) {
   }
   const auto cap = faissr::cagra_capacity(shard_rows, p, k, batch, degree, intermediate);
   const double id_width = n > std::numeric_limits<std::uint32_t>::max() ? 8 : 4;
-  return List::create(_["n_shards"] = static_cast<int>(shards),
+  if (cap.host_batch_bytes > host_budget)
+    stop("CUDA CAGRA query batch exceeds the host budget.");
+  List result = List::create(_["n_shards"] = static_cast<int>(shards),
     _["reference_chunk_rows"] = shard_rows,
     _["chunk_rows"] = batch, _["graph_degree"] = degree,
-    _["intermediate_degree"] = intermediate, _["memory_limit_bytes"] = memory,
+    _["intermediate_degree"] = intermediate, _["memory_limit_bytes"] = budgets.host,
     _["free_device_bytes"] = free,
     _["device_bytes_estimate"] = cap.device_bytes + query_bytes,
     _["host_batch_bytes_estimate"] = cap.host_batch_bytes,
     _["host_workspace_required_bytes"] = host_row_bytes * shard_rows,
     _["output_bytes"] = static_cast<double>(n * k) * (id_width + 4),
     _["minimum_query_read_bytes"] = 4.0 * n * p * shards);
+  if (request.containsElementNamed("cuda_file_limits"))
+    result["device_limit_bytes"] = budgets.device;
+  return result;
 }
 
 List cuda_cagra_profile_plan(const List& request, int n, int p, int k,
@@ -1534,19 +1556,25 @@ List cuda_cagra_profile_plan(const List& request, int n, int p, int k,
   if (device_count > 1 && smallest_shard <= std::max(intermediate, k + 1.0)) {
     return List();
   }
+  const bool split = file && request.containsElementNamed("cuda_file_limits");
+  double device_limit = limit;
   if (request.containsElementNamed("memory_limit_bytes")) {
     const double caller_limit = as<double>(request["memory_limit_bytes"]);
     if (!finite1(caller_limit) || caller_limit <= 0) {
       stop("Invalid CUDA memory_limit.");
     }
-    limit = std::min(limit, caller_limit);
-  }
+    const auto budgets = split ? cuda_cagra_limits(request, caller_limit, free) :
+      faissr::CagraLimits(caller_limit);
+    device_limit = calibrated ? budgets.device : std::min(limit, budgets.device);
+    limit = calibrated ? budgets.host : std::min(limit, budgets.host);
+  } else if (split) stop("Missing shared CUDA memory limit.");
   limit = std::floor(limit);
   // The resident native path reserves output before admitting the index.
   const double result_bytes = device_count > 1 && !file ? 12.0 * n * k : 0;
   if (device_count > 1 && finite1(host_available)) {
     limit = std::min(limit, std::floor(host_available));
   }
+  device_limit = split ? std::floor(device_limit) : limit;
   const int largest_shard = static_cast<int>(std::ceil(n / device_count));
   const bool multi = device_count > 1;
   const double resident_payload = file ? 0.0 : n * (8.0 * p + 12.0 * k);
@@ -1560,7 +1588,7 @@ List cuda_cagra_profile_plan(const List& request, int n, int p, int k,
   auto host_buffers = resident_payload + device_count * capacity.host_batch_bytes;
   // Retain the requested graph and search parameters under tighter capacity.
   while (calibrated && multi && batch > 1 && finite1(free) &&
-         (device_bytes > std::min(free, limit - result_bytes) ||
+         (device_bytes > std::min(free, device_limit - result_bytes) ||
           host_buffers > limit)) {
     batch = std::floor(batch / 2);
     capacity = estimate();
@@ -1573,10 +1601,10 @@ List cuda_cagra_profile_plan(const List& request, int n, int p, int k,
   const bool host_fits = !finite1(host_required) ||
     (finite1(host_available) && host_available >= host_required);
   const bool fits = finite1(free) && device_bytes <= free &&
-    device_bytes <= limit - result_bytes && host_buffers <= limit &&
+    device_bytes <= device_limit - result_bytes && host_buffers <= limit &&
     host_fits &&
     (!finite1(host_required) || limit >= host_required);
-  return List::create(
+  List result = List::create(
     _["fits"] = fits,
     _["reason"] = fits ? "within_budget" :
       !finite1(free) ? "cuda_memory_unavailable" :
@@ -1595,6 +1623,8 @@ List cuda_cagra_profile_plan(const List& request, int n, int p, int k,
     _["largest_reference_shard_rows"] = largest_shard,
     _["device_bytes_estimate"] = device_bytes,
     _["host_payload_bytes_upper_bound"] = host_buffers);
+  if (split) result["device_limit_bytes"] = device_limit;
+  return result;
 }
 
 #ifdef __APPLE__

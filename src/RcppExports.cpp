@@ -453,7 +453,7 @@ BEGIN_RCPP
 END_RCPP
 }
 // file_cagra_build_cpp
-Rcpp::List file_cagra_build_cpp(SEXP source_spec, int k, int batch, double memory_limit, int width, int queue, bool nn_descent, int graph_degree, int intermediate_degree);
+Rcpp::List file_cagra_build_cpp(SEXP source_spec, int k, int batch, Rcpp::NumericVector memory_limit, int width, int queue, bool nn_descent, int graph_degree, int intermediate_degree);
 RcppExport SEXP _faissR_file_cagra_build_cpp(SEXP source_specSEXP, SEXP kSEXP, SEXP batchSEXP, SEXP memory_limitSEXP, SEXP widthSEXP, SEXP queueSEXP, SEXP nn_descentSEXP, SEXP graph_degreeSEXP, SEXP intermediate_degreeSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
@@ -461,7 +461,7 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< SEXP >::type source_spec(source_specSEXP);
     Rcpp::traits::input_parameter< int >::type k(kSEXP);
     Rcpp::traits::input_parameter< int >::type batch(batchSEXP);
-    Rcpp::traits::input_parameter< double >::type memory_limit(memory_limitSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type memory_limit(memory_limitSEXP);
     Rcpp::traits::input_parameter< int >::type width(widthSEXP);
     Rcpp::traits::input_parameter< int >::type queue(queueSEXP);
     Rcpp::traits::input_parameter< bool >::type nn_descent(nn_descentSEXP);
@@ -522,22 +522,23 @@ BEGIN_RCPP
 END_RCPP
 }
 // file_cagra_multi_build_cpp
-Rcpp::List file_cagra_multi_build_cpp(SEXP source_spec, int k, int batch, double limit, int width, int queue, int degree, int intermediate, std::vector<int> devices, int merge_workers);
-RcppExport SEXP _faissR_file_cagra_multi_build_cpp(SEXP source_specSEXP, SEXP kSEXP, SEXP batchSEXP, SEXP limitSEXP, SEXP widthSEXP, SEXP queueSEXP, SEXP degreeSEXP, SEXP intermediateSEXP, SEXP devicesSEXP, SEXP merge_workersSEXP) {
+Rcpp::List file_cagra_multi_build_cpp(SEXP source_spec, int k, int batch, Rcpp::NumericVector limit, int width, int queue, int degree, int intermediate, std::vector<int> devices, int merge_workers, int build_workers);
+RcppExport SEXP _faissR_file_cagra_multi_build_cpp(SEXP source_specSEXP, SEXP kSEXP, SEXP batchSEXP, SEXP limitSEXP, SEXP widthSEXP, SEXP queueSEXP, SEXP degreeSEXP, SEXP intermediateSEXP, SEXP devicesSEXP, SEXP merge_workersSEXP, SEXP build_workersSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< SEXP >::type source_spec(source_specSEXP);
     Rcpp::traits::input_parameter< int >::type k(kSEXP);
     Rcpp::traits::input_parameter< int >::type batch(batchSEXP);
-    Rcpp::traits::input_parameter< double >::type limit(limitSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type limit(limitSEXP);
     Rcpp::traits::input_parameter< int >::type width(widthSEXP);
     Rcpp::traits::input_parameter< int >::type queue(queueSEXP);
     Rcpp::traits::input_parameter< int >::type degree(degreeSEXP);
     Rcpp::traits::input_parameter< int >::type intermediate(intermediateSEXP);
     Rcpp::traits::input_parameter< std::vector<int> >::type devices(devicesSEXP);
     Rcpp::traits::input_parameter< int >::type merge_workers(merge_workersSEXP);
-    rcpp_result_gen = Rcpp::wrap(file_cagra_multi_build_cpp(source_spec, k, batch, limit, width, queue, degree, intermediate, devices, merge_workers));
+    Rcpp::traits::input_parameter< int >::type build_workers(build_workersSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_cagra_multi_build_cpp(source_spec, k, batch, limit, width, queue, degree, intermediate, devices, merge_workers, build_workers));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -2456,7 +2457,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_file_cagra_query_cpp", (DL_FUNC) &_faissR_file_cagra_query_cpp, 4},
     {"_faissR_file_cagra_set_search_cpp", (DL_FUNC) &_faissR_file_cagra_set_search_cpp, 3},
     {"_faissR_file_cagra_release_cpp", (DL_FUNC) &_faissR_file_cagra_release_cpp, 1},
-    {"_faissR_file_cagra_multi_build_cpp", (DL_FUNC) &_faissR_file_cagra_multi_build_cpp, 10},
+    {"_faissR_file_cagra_multi_build_cpp", (DL_FUNC) &_faissR_file_cagra_multi_build_cpp, 11},
     {"_faissR_file_cagra_multi_search_cpp", (DL_FUNC) &_faissR_file_cagra_multi_search_cpp, 4},
     {"_faissR_file_cagra_multi_release_cpp", (DL_FUNC) &_faissR_file_cagra_multi_release_cpp, 1},
     {"_faissR_file_cagra_spatial_io_cpp", (DL_FUNC) &_faissR_file_cagra_spatial_io_cpp, 1},

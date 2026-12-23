@@ -77,9 +77,9 @@ test_that("multi-device file CAGRA uses the admitted profile", {
     observed <- NULL
     testthat::local_mocked_bindings(file_cagra_multi_build_cpp = function(
             source, k, batch, memory_limit, width, queue, degree,
-            intermediate, devices, merge_workers) {
+            intermediate, devices, merge_workers, build_workers) {
         observed <<- list(batch, memory_limit, degree, intermediate,
-            devices, merge_workers)
+            devices, merge_workers, build_workers)
         list(shard_rows = c(50001L, 50000L), nn_descent_niter = 12L,
             query_batch_rows = batch, overlap_batch_rows = 2L * batch)
     }, .package = "faissR")
@@ -91,7 +91,7 @@ test_that("multi-device file CAGRA uses the admitted profile", {
     index <- faissR:::cuvs_cagra_wide_file_multi(
         list(nrow = 100001L, ncol = 96L), 30L, 1024L, 16 * 2^30,
         0.99, TRUE, 0:1, merge_workers = 2L, profile = profile)
-    expect_identical(observed, list(256L, 8 * 2^30, 64L, 96L, 0:1, 2L))
+    expect_identical(observed, list(256L, 8 * 2^30, 64L, 96L, 0:1, 2L, 2L))
     expect_identical(index$params$shard_rows, c(50001L, 50000L))
     expect_identical(index$params$nn_descent_niter, 12L)
     expect_identical(index$output_batch_rows, 512L)
@@ -99,7 +99,32 @@ test_that("multi-device file CAGRA uses the admitted profile", {
     options(faissR.cuvs_cagra_overlap = FALSE)
     serial <- faissR:::cuvs_cagra_wide_file_multi(
         list(nrow = 100001L, ncol = 96L), 30L, 1024L, 16 * 2^30,
-        0.99, TRUE, 0:1, merge_workers = 2L, profile = profile)
+        0.99, TRUE, 0:1, merge_workers = 2L, profile = profile,
+        build_workers = 8L)
+    expect_identical(observed, list(256L, 8 * 2^30, 64L, 96L, 0:1, 2L, 8L))
     expect_identical(serial$output_batch_rows, 256L)
     expect_false(serial$query_merge_overlap_enabled)
+})
+
+test_that("both file index constructors receive the two CUDA budgets", {
+    observed <- list()
+    build <- function(source, k, batch, cap, ...) {
+        observed[[length(observed) + 1L]] <<- cap
+        list(query_batch_rows = batch, overlap_batch_rows = 2L * batch,
+            graph_degree = 32L, intermediate_graph_degree = 64L)
+    }
+    testthat::local_mocked_bindings(file_cagra_build_cpp = build,
+        file_cagra_multi_build_cpp = build, .package = "faissR")
+    src <- list(nrow = 100001L, ncol = 96L)
+    for (limits in list(c(ram = 24, vram = 12), c(ram = 12, vram = 24))) {
+        caps <- limits * 2^30
+        one <- faissR:::cuvs_cagra_wide_file(src, 30L, 64L, caps[[1L]],
+            .99, TRUE, device_limit = caps[[2L]])
+        two <- faissR:::cuvs_cagra_wide_file_multi(src, 30L, 64L,
+            caps[[1L]], .99, TRUE, 0:1, device_limit = caps[[2L]])
+        expect_identical(observed, list(caps, caps))
+        expect_equal(one$params$device_limit_bytes, caps[[2L]])
+        expect_equal(two$params$memory_limit_bytes, caps[[1L]])
+        observed <- list()
+    }
 })

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "faissr_size_utils.hpp"
+#include "nn_cagra_build.hpp"
 #include "nn_cagra_capacity.hpp"
 #include "nn_cagra_distribution.hpp"
 #include "nn_cagra_merge.hpp"
@@ -1225,9 +1226,10 @@ struct FileCagraBuild {
 };
 
 FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
-    double limit, int width, int queue, int nn_descent_niter,
+    faissr::CagraLimits limit, int width, int queue, int nn_descent_niter,
     int graph_degree, int intermediate_degree,
-    const std::function<void(int, int, float*)>& read, bool check_interrupt) {
+    const std::function<void(int, int, float*)>& read, bool check_interrupt,
+    bool external = false) {
   using Clock = std::chrono::steady_clock;
   if (graph_degree < 1 || graph_degree > intermediate_degree ||
       n <= intermediate_degree || p < 1 || k < 1 || k >= n ||
@@ -1237,20 +1239,22 @@ FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
   }
   const auto capacity = faissr::cagra_capacity(n, p, k, batch,
     graph_degree, intermediate_degree);
-  if (!std::isfinite(limit) || limit < capacity.device_bytes ||
-      limit < capacity.host_batch_bytes) {
+  const double device_bytes = capacity.device_bytes +
+    (external ? 4.0 * batch * p : 0);
+  if (!std::isfinite(limit.device) || limit.device < device_bytes ||
+      !std::isfinite(limit.host) || limit.host < capacity.host_batch_bytes) {
     throw std::runtime_error("File-backed CUDA CAGRA index estimate exceeds memory_limit");
   }
   int device = -1;
   cuda_check(cudaGetDevice(&device), "cudaGetDevice");
   std::size_t available = 0, total = 0;
   cuda_check(cudaMemGetInfo(&available, &total), "cudaMemGetInfo");
-  if (capacity.device_bytes > available) {
+  if (device_bytes > available) {
     throw std::runtime_error("File-backed CUDA CAGRA index estimate exceeds free device memory");
   }
 
   FileCagraOwner handle(new FileCagraIndex(n, p, k, batch, device));
-  handle->memory_limit = limit;
+  handle->memory_limit = limit.device;
   handle->device_bytes_estimate = capacity.device_bytes;
   const auto load_start = Clock::now();
   {
@@ -1292,7 +1296,7 @@ FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
 } // namespace
 
 List cuvs_file_cagra_build_impl(int n, int p, int k, int batch,
-    double limit, int width, int queue, bool nn_descent,
+    faissr::CagraLimits limit, int width, int queue, bool nn_descent,
     int graph_degree, int intermediate_degree,
     const std::function<void(int, int, float*)>& read) {
   const int nn_descent_niter = nn_descent ? cagra_nn_descent_iterations() : 0;
@@ -1545,9 +1549,9 @@ List cuvs_file_cagra_set_search_impl(SEXP pointer, int width, int queue) {
 }
 
 List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
-    double limit, int width, int queue, bool nn_descent,
+    faissr::CagraLimits limit, int width, int queue, bool nn_descent,
     int graph_degree, int intermediate_degree,
-    const std::vector<int>& devices, int merge_workers,
+    const std::vector<int>& devices, int merge_workers, int build_workers,
     const std::function<void(std::size_t, int, int, float*)>& read) {
   using Clock = std::chrono::steady_clock;
   int visible = 0;
@@ -1572,8 +1576,11 @@ List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
   if (n / count <= std::max(intermediate_degree, k + 1)) {
     Rcpp::stop("Each reference shard needs more rows than the graph degree");
   }
-  const double host_workspace = faissr::cagra_host_workspace(n, p, k);
-  if (!std::isfinite(limit) || limit < host_workspace) {
+  const auto capacity = faissr::cagra_capacity(n / count + (n % count != 0),
+    p, k, batch, graph_degree, intermediate_degree);
+  const double host_workspace = std::max(faissr::cagra_host_workspace(n, p, k),
+    count * capacity.host_batch_bytes);
+  if (!std::isfinite(limit.host) || limit.host < host_workspace) {
     Rcpp::stop("Parallel CAGRA build exceeds the host workspace budget");
   }
   auto index = std::make_unique<FileCagraMultiIndex>();
@@ -1582,40 +1589,50 @@ List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
   index->k = k;
   index->batch = batch;
   index->merge_workers = merge_workers;
-  index->merge_headroom = limit - host_workspace;
+  index->merge_headroom = limit.host - host_workspace;
   for (int rank = 0, first = 0; rank < count; ++rank) {
     const int rows = n / count + (rank < n % count);
     index->shards.push_back({first, rows});
     first += rows;
   }
 
-  std::vector<std::future<FileCagraBuild>> tasks;
+  std::vector<int> team_limit(count);
+  Rcpp::NumericVector build(count), upload(count), device_bytes(count),
+      free_bytes(count);
+  Rcpp::IntegerVector shard_rows(count);
+  double build_time = 0, upload_time = 0, wave_build = 0, wave_upload = 0;
+  int waves = 0;
   const int nn_descent_niter = nn_descent ? cagra_nn_descent_iterations() : 0;
   const auto started = Clock::now();
-  for (std::size_t rank = 0; rank < devices.size(); ++rank) {
-    tasks.push_back(std::async(std::launch::async, [&, rank] {
+  faissr::build_cagra_shards(count, build_workers,
+    [&](int rank, int team) {
+      team_limit[rank] = team;
       cuda_check(cudaSetDevice(devices[rank]), "cudaSetDevice");
       const auto shard = index->shards[rank];
       return build_file_cagra(shard.rows, p, k, batch, limit, width, queue,
         nn_descent_niter, graph_degree, intermediate_degree,
         [&](int first, int rows, float* out) {
           read(rank, shard.first + first, rows, out);
-        }, false);
-    }));
-  }
-  Rcpp::NumericVector build(count), upload(count), device_bytes(count),
-      free_bytes(count);
-  Rcpp::IntegerVector shard_rows(count);
-  for (int rank = 0; rank < count; ++rank) {
-    auto task = take_cagra_result(tasks[rank]);
-    shard_rows[rank] = task.index->n;
-    build[rank] = task.build_seconds;
-    upload[rank] = task.upload_seconds;
-    device_bytes[rank] = task.capacity.device_bytes +
-      static_cast<double>(batch) * p * sizeof(float);
-    free_bytes[rank] = task.available;
-    index->builds.push_back(std::move(task));
-  }
+        }, false, true);
+    },
+    [&](int rank, std::future<FileCagraBuild>& future, bool last) {
+      auto task = take_cagra_result(future);
+      shard_rows[rank] = task.index->n;
+      build[rank] = task.build_seconds;
+      upload[rank] = task.upload_seconds;
+      wave_build = std::max(wave_build, task.build_seconds);
+      wave_upload = std::max(wave_upload, task.upload_seconds);
+      if (last) {
+        build_time += wave_build;
+        upload_time += wave_upload;
+        wave_build = wave_upload = 0;
+        ++waves;
+      }
+      device_bytes[rank] = task.capacity.device_bytes +
+        static_cast<double>(batch) * p * sizeof(float);
+      free_bytes[rank] = task.available;
+      index->builds.push_back(std::move(task));
+    });
   const int overlap_rows = index->can_overlap() ? 2 * batch : batch;
   Rcpp::XPtr<FileCagraMultiIndex> pointer(index.release(), true,
     file_cagra_multi_tag());
@@ -1631,11 +1648,14 @@ List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
     Rcpp::Named("host_workspace_required_bytes") = host_workspace,
     Rcpp::Named("query_batch_rows") = batch,
     Rcpp::Named("overlap_batch_rows") = overlap_rows,
-    Rcpp::Named("build_seconds") = *std::max_element(build.begin(), build.end()),
-    Rcpp::Named("source_read_and_upload_seconds") = *std::max_element(upload.begin(), upload.end()),
+    Rcpp::Named("build_seconds") = build_time,
+    Rcpp::Named("source_read_and_upload_seconds") = upload_time,
     Rcpp::Named("build_and_upload_seconds") =
       std::chrono::duration<double>(Clock::now() - started).count(),
     Rcpp::Named("build_timing") = List::create(
+      Rcpp::Named("cpu_worker_limit") = build_workers,
+      Rcpp::Named("device_cpu_team_limit") = team_limit,
+      Rcpp::Named("build_waves") = waves,
       Rcpp::Named("device_build_seconds") = build,
       Rcpp::Named("device_upload_seconds") = upload));
 }
@@ -2463,7 +2483,7 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   merge_workers = plan.workers;
   List built = cuvs_file_cagra_multi_build_impl(n, p, k, batch,
     memory_limit - reserved, width, queue, nn_descent, degree, intermediate,
-    builders, merge_workers,
+    builders, merge_workers, assembly_workers,
     [&](std::size_t, int first, int count, float* staging) {
       source.read(first, count, staging);
     });

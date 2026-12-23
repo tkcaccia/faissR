@@ -179,9 +179,15 @@ cuvs_cagra_select_file_search <- function(results, k, incumbent, target_recall,
     result
 }
 
+cuvs_cagra_file_limits <- function(host, device) {
+    if (is.null(device)) return(host)
+    c(ram = unname(host), vram = unname(device))
+}
+
 cuvs_cagra_wide_file <- function(source, k, batch, memory_limit,
         target_recall, width4,
-        profile = getOption("faissR.cuvs_cagra_profile")) {
+        profile = getOption("faissR.cuvs_cagra_profile"),
+        device_limit = NULL) {
     params <- cuvs_cagra_wide_params(target_recall, width4,
         nn_descent = identical(profile$builder, "nn_descent"))
     if (is.null(profile)) {
@@ -194,7 +200,8 @@ cuvs_cagra_wide_file <- function(source, k, batch, memory_limit,
     batch <- as.integer(min(batch, profile$batch_rows, params$batch %||% batch))
     params$batch <- NULL
     budget <- min(memory_limit, profile$memory_limit_bytes)
-    index <- file_cagra_build_cpp(source, k, batch, budget,
+    index <- file_cagra_build_cpp(source, k, batch,
+        cuvs_cagra_file_limits(budget, device_limit),
         params$width, params$queue, params$builder == "nn_descent",
         as.integer(profile$graph_degree),
         as.integer(profile$intermediate_degree))
@@ -209,6 +216,7 @@ cuvs_cagra_wide_file <- function(source, k, batch, memory_limit,
     index$params <- c(params, list(graph_degree = index$graph_degree,
         intermediate_degree = index$intermediate_graph_degree,
         batch_rows = index$query_batch_rows, memory_limit_bytes = budget))
+    index$params$device_limit_bytes <- device_limit
     index$params$nn_descent_niter <- index$nn_descent_niter
     index
 }
@@ -252,7 +260,8 @@ metal_cagra_file <- function(source, k, batch, memory_limit,
 }
 
 cuvs_cagra_wide_file_multi <- function(source, k, batch, memory_limit,
-        target_recall, width4, devices, merge_workers = 1L, profile = NULL) {
+        target_recall, width4, devices, merge_workers = 1L, profile = NULL,
+        build_workers = merge_workers, device_limit = NULL) {
     params <- cuvs_cagra_wide_params(target_recall, width4, nn_descent = TRUE)
     params <- cuvs_cagra_file_search(params, k)
     batch <- as.integer(min(batch, params$batch %||% batch))
@@ -265,9 +274,10 @@ cuvs_cagra_wide_file_multi <- function(source, k, batch, memory_limit,
         batch <- min(batch, as.integer(profile$batch_rows))
         memory_limit <- min(memory_limit, profile$memory_limit_bytes)
     }
-    index <- file_cagra_multi_build_cpp(source, k, batch, memory_limit,
+    index <- file_cagra_multi_build_cpp(source, k, batch,
+        cuvs_cagra_file_limits(memory_limit, device_limit),
         params$width, params$queue, degree, intermediate, devices,
-        merge_workers = merge_workers)
+        merge_workers = merge_workers, build_workers = build_workers)
     overlap <- isTRUE(getOption("faissR.cuvs_cagra_overlap", TRUE))
     index$output_batch_rows <- if (overlap) index$overlap_batch_rows else batch
     index$query_merge_overlap_enabled <- index$output_batch_rows > batch
@@ -293,6 +303,7 @@ cuvs_cagra_wide_file_multi <- function(source, k, batch, memory_limit,
         builder = "nn_descent", graph_degree = degree,
         intermediate_degree = intermediate, batch_rows = batch,
         memory_limit_bytes = memory_limit, shard_rows = index$shard_rows)
+    index$params$device_limit_bytes <- device_limit
     index$params$nn_descent_niter <- index$nn_descent_niter
     index
 }

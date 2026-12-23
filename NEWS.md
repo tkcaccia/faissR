@@ -1,5 +1,13 @@
 # faissR 0.1.3
 
+- Split the requested CPU worker budget across concurrent CUDA CAGRA
+  index builds. If there are fewer workers than partitions, build
+  partitions in successive groups. Report the group sizes and timings.
+
+- Check host RAM and GPU memory limits separately for file-backed
+  CUDA CAGRA when the caller supplies both. Include the query buffer
+  in the device budget.
+
 - Select bounded CAGRA NN-descent shards for supported file-backed
   single-device CUDA self-search above the signed 32-bit row limit.
   Graph files keep unsigned 32-bit neighbor IDs through 4,294,967,295

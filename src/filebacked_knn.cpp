@@ -28,8 +28,18 @@
 #endif
 
 #ifdef FAISSR_HAS_CUVS
+#include "nn_cagra_capacity.hpp"
+
+static faissr::CagraLimits file_cagra_limits(const Rcpp::NumericVector& caps) {
+  if (caps.size() == 1) return caps[0];
+  if (caps.size() != 2 || !caps.containsElementNamed("ram") ||
+      !caps.containsElementNamed("vram"))
+    Rcpp::stop("Invalid CUDA CAGRA memory limits");
+  return {caps["ram"], caps["vram"]};
+}
+
 Rcpp::List cuvs_file_cagra_build_impl(int n, int p, int k, int batch,
-    double limit, int width, int queue, bool nn_descent,
+    faissr::CagraLimits limit, int width, int queue, bool nn_descent,
     int graph_degree, int intermediate_degree,
     const std::function<void(int, int, float*)>& read);
 Rcpp::List cuvs_file_cagra_search_impl(SEXP pointer, int first, int count);
@@ -38,9 +48,9 @@ Rcpp::List cuvs_file_cagra_query_impl(SEXP pointer, int features, int count,
 Rcpp::List cuvs_file_cagra_set_search_impl(SEXP pointer, int width, int queue);
 void cuvs_file_cagra_release_impl(SEXP pointer);
 Rcpp::List cuvs_file_cagra_multi_build_impl(int n, int p, int k, int batch,
-    double limit, int width, int queue, bool nn_descent,
+    faissr::CagraLimits limit, int width, int queue, bool nn_descent,
     int graph_degree, int intermediate_degree,
-    const std::vector<int>& devices, int merge_workers,
+    const std::vector<int>& devices, int merge_workers, int build_workers,
     const std::function<void(std::size_t, int, int, float*)>& read);
 Rcpp::List cuvs_file_cagra_multi_search_impl(SEXP pointer, int features,
     int first, int count, const std::function<void(int, int, float*)>& read);
@@ -949,7 +959,7 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
 
 // [[Rcpp::export]]
 Rcpp::List file_cagra_build_cpp(SEXP source_spec, int k, int batch,
-    double memory_limit, int width, int queue, bool nn_descent,
+    Rcpp::NumericVector memory_limit, int width, int queue, bool nn_descent,
     int graph_degree = 64, int intermediate_degree = 128) {
 #ifndef FAISSR_HAS_CUVS
   Rcpp::stop("File-backed CUDA CAGRA requires cuVS support in faissR");
@@ -966,7 +976,7 @@ Rcpp::List file_cagra_build_cpp(SEXP source_spec, int k, int batch,
     read_file_rows(input, file, first, count, output);
   };
   Rcpp::List index = cuvs_file_cagra_build_impl(static_cast<int>(file.rows),
-    static_cast<int>(file.columns), k, batch, memory_limit,
+    static_cast<int>(file.columns), k, batch, file_cagra_limits(memory_limit),
     width, queue, nn_descent, graph_degree, intermediate_degree, read);
   if (std::filesystem::last_write_time(file.path) != modified ||
       std::filesystem::file_size(file.path) != bytes) {
@@ -1029,8 +1039,8 @@ void file_cagra_release_cpp(SEXP pointer) {
 
 // [[Rcpp::export]]
 Rcpp::List file_cagra_multi_build_cpp(SEXP source_spec, int k, int batch,
-    double limit, int width, int queue, int degree, int intermediate,
-    std::vector<int> devices, int merge_workers = 1) {
+    Rcpp::NumericVector limit, int width, int queue, int degree, int intermediate,
+    std::vector<int> devices, int merge_workers = 1, int build_workers = 1) {
 #ifndef FAISSR_HAS_CUVS
   Rcpp::stop("File-backed CUDA CAGRA requires cuVS support in faissR");
 #else
@@ -1050,8 +1060,8 @@ Rcpp::List file_cagra_multi_build_cpp(SEXP source_spec, int k, int batch,
   };
   Rcpp::List index = cuvs_file_cagra_multi_build_impl(
     static_cast<int>(file.rows), static_cast<int>(file.columns), k, batch,
-    limit, width, queue, true, degree, intermediate, devices,
-    merge_workers, read);
+    file_cagra_limits(limit), width, queue, true, degree, intermediate, devices,
+    merge_workers, build_workers, read);
   if (std::filesystem::last_write_time(file.path) != modified ||
       std::filesystem::file_size(file.path) != bytes) {
     cuvs_file_cagra_multi_release_impl(index["pointer"]);

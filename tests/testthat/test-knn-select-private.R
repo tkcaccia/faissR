@@ -403,3 +403,38 @@ test_that("sharded CAGRA plans bounded CUDA indexes for larger file inputs", {
         list(width = 2L, queue = 192L, batch = 4097L))
     expect_error(plan(50000000L), "between 1 and 4096")
 })
+
+test_that("CUDA file CAGRA respects independent RAM and VRAM ceilings", {
+    header <- system.file("include", "faissR_api_v1.h", package = "faissR")
+    Rcpp::cppFunction(code = '
+        SEXP select_budget(SEXP spec) {
+          return faissR_get_knn_select_v1()(spec);
+        }', includes = paste0('#include "', header, '"'))
+    choose <- function(host = 24, device = 12, free = 13, cards = 2L,
+            split = TRUE) {
+        request <- list(backend = "cuda", metric = "euclidean",
+            n_reference = 1e7, n_query = 1e7, n_features = 96L, k = 30L,
+            target_recall = 0.99, self_query = TRUE, file_backed = TRUE,
+            allow_ivf = TRUE, cuda_device_count = cards,
+            allow_cuda_profile = cards == 1L,
+            cuda_free_bytes = free * 2^30, host_available_bytes = 32 * 2^30,
+            memory_limit_bytes = min(host, device) * 2^30)
+        if (split)
+            request$cuda_file_limits <- c(ram = host, vram = device) * 2^30
+        select_budget(request)
+    }
+    plan <- choose()$cuda_cagra_admission
+    expect_true(plan$fits)
+    expect_equal(plan$memory_limit_bytes, 24 * 2^30)
+    expect_equal(plan$device_limit_bytes, 12 * 2^30)
+    expect_identical(choose(cards = 1L)$method, "cagra_width4")
+    expect_identical(choose(cards = 1L, device = 6)$method, "cagra_sharded")
+    expect_error(choose(split = FALSE), "exceeds")
+    expect_error(choose(host = 12, device = 24), "exceeds")
+    expect_error(choose(host = 22 - 2^-30), "exceeds")
+    expect_error(choose(free = 3), "exceeds")
+    boundary <- ceiling(plan$device_bytes_estimate) / 2^30
+    expect_equal(choose(22, boundary)$cuda_cagra_profile$batch_rows, 4096)
+    expect_equal(choose(22, boundary - 2^-30)$cuda_cagra_profile$batch_rows,
+        2048)
+})

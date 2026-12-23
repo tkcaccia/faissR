@@ -11,6 +11,13 @@ inline double cagra_host_workspace(int n, int p, int k) {
   return n * std::max(22.0 * (1ULL << 30) / 1e7, 8.0 * p + 12.0 * k);
 }
 
+struct CagraLimits {
+  double host, device;
+
+  CagraLimits(double shared) : host(shared), device(shared) {}
+  CagraLimits(double ram, double vram) : host(ram), device(vram) {}
+};
+
 struct CagraCapacity {
   double reference_bytes;
   double device_bytes;

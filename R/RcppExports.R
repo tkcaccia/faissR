@@ -139,7 +139,6 @@ file_metal_cagra_query_cpp <- function(pointer, query_spec, first, count,
         count, reference_first)
 }
 
-
 file_metal_cagra_release_cpp <- function(pointer) {
     invisible(.Call(`_faissR_file_metal_cagra_release_cpp`, pointer))
 }
@@ -193,9 +192,11 @@ file_cagra_release_cpp <- function(pointer) {
 }
 
 file_cagra_multi_build_cpp <- function(source_spec, k, batch, limit, width,
-    queue, degree, intermediate, devices, merge_workers = 1L) {
+    queue, degree, intermediate, devices, merge_workers = 1L,
+    build_workers = 1L) {
     .Call(`_faissR_file_cagra_multi_build_cpp`, source_spec, k, batch, limit,
-        width, queue, degree, intermediate, devices, merge_workers)
+        width, queue, degree, intermediate, devices, merge_workers,
+        build_workers)
 }
 
 file_cagra_multi_search_cpp <- function(pointer, source_spec, first, count) {
