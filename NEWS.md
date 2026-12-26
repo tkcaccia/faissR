@@ -1,5 +1,11 @@
 # faissR 0.1.3
 
+- For eligible resident CAGRA searches on paired SM120 GPUs, request
+  256 threads per block for full batches of 4,096 queries sent to the
+  other shard. Partial batches retain the automatic cuVS setting.
+  Search timings report the requested block size and the number of
+  rows processed with that setting on each device.
+
 - For eligible resident four-GPU CUDA self-searches, build two CAGRA
   indexes and mirror each once. Each pair of GPUs processes a distinct
   range of queries. The planner checks available memory and transfer size.

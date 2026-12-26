@@ -2202,12 +2202,43 @@ void replicate_owner_pairs(FileCagraMultiIndex& index,
   out["build_timing"] = build;
 }
 
+// Decide once on the calling thread, after constructing every replica.
+// Mixing launch profiles across query ranges could make search results
+// depend on the number of pairs, even on a single fixed index.
+bool owner_remote_blocks(const FileCagraMultiIndex& index,
+                         const ResidentCagraSource& source, int iterations) {
+  const char* effort = std::getenv("FAISSR_CUVS_CAGRA_NN_DESCENT_NITER");
+  if (!source.float_data || index.batch != 4096 || (effort && *effort))
+    return false;
+  for (const char* option : {"faissR.cuvs_cagra_resident_search",
+       "faissR.cuvs_cagra_profile", "faissR.cuvs_search_width",
+       "faissR.cuvs_itopk_size"}) {
+    if (Rf_GetOption1(Rf_install(option)) != R_NilValue) return false;
+  }
+  for (const auto& part : index.builds) {
+    const auto& h = *part.index;
+    const auto* s = h.search.get();
+    int major = 0, minor = 0;
+    cuda_check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor,
+      h.device), "CAGRA compute capability major");
+    cuda_check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor,
+      h.device), "CAGRA compute capability minor");
+    if (!faissr::owner_remote_profile(h.p, h.k, h.capacity,
+        iterations, major, minor, s->algo == SINGLE_CTA,
+        s->search_width, s->itopk_size, s->num_random_samplings,
+        s->team_size, s->thread_block_size)) return false;
+  }
+  return true;
+}
+
 template<class Write>
 CagraSearchTiming paired_search(FileCagraMultiIndex& index,
     const ResidentCagraSource& source, bool overlap, Write write, List& proof,
-    double planned_bytes) {
+    double planned_bytes, int iterations) {
   const int ranks = static_cast<int>(index.builds.size());
   const int groups = ranks / 2;
+  const bool use_blocks = owner_remote_blocks(index, source, iterations);
+  std::vector<double> block_rows(ranks, 0.);
   const auto run = [&](int g, const auto& poll) {
     std::array<std::vector<float>, 2> staging;
     std::array<const float*, 2> input{};
@@ -2226,7 +2257,15 @@ CagraSearchTiming paired_search(FileCagraMultiIndex& index,
         if (side == q) {
           const auto& ids = index.builds[side].index->owner_ids;
           rank_local(shard, ids, first, count, b);
-        } else b = search_external_cagra(shard, input[q], count, std::move(b));
+        } else {
+          // Each paired worker owns a distinct cuVS parameter object.
+          if (use_blocks) {
+            const int threads = faissr::owner_remote_threads(count);
+            shard.search.get()->thread_block_size = threads;
+            if (threads) block_rows[2*g + side] += count;
+          }
+          b = search_external_cagra(shard, input[q], count, std::move(b));
+        }
       }, write, poll, groups, g);
   };
   const auto result = faissr::owner_teams(groups, run,
@@ -2274,6 +2313,9 @@ CagraSearchTiming paired_search(FileCagraMultiIndex& index,
   proof["device_query_rows"] = rows;
   proof["device_cagra_search_rows"] = remote;
   proof["device_owner_rerank_rows"] = local;
+  proof["owner_remote_full_batch_threads"] = use_blocks ?
+    faissr::owner_remote_threads(index.batch) : 0;
+  proof["device_owner_remote_tuned_rows"] = block_rows;
   proof["device_cagra_search_seconds"] = remote_s;
   proof["device_owner_rerank_seconds"] = local_s;
   proof["device_owner_id_upload_bytes"] = id_bytes;
@@ -2834,7 +2876,7 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   const auto timing =
 #ifdef FAISSR_CAGRA_OWNER_2606
     reuse ? paired_search(*index, source, overlap_merge, write, receipt,
-      plan.query_bytes) :
+      plan.query_bytes, work.niter) :
 #endif
     hybrid ?
     search_hybrid_cagra(*index, *second, assembly_workers, search_group,

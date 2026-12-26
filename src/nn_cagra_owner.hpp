@@ -65,6 +65,21 @@ inline bool owner_admit(CagraPlan& plan, const CagraWork& work,
   return true;
 }
 
+// The SM120 profile applies only to full remote batches. Keep any cuVS
+// launch override and use the original automatic policy on partial batches.
+inline bool owner_remote_profile(int p, int k, int batch, int iterations,
+    int major, int minor, bool single_cta, std::size_t width,
+    std::size_t queue, std::size_t samples, std::size_t team,
+    std::size_t threads) {
+  return p > 0 && p <= 128 && p % 4 == 0 && k == 30 && batch == 4096 &&
+    iterations == 20 && major == 12 && minor == 0 && single_cta &&
+    width == 4 && queue == 384 && samples == 1 && !team && !threads;
+}
+
+inline int owner_remote_threads(int rows) {
+  return rows == 4096 ? 256 : 0;
+}
+
 // Preserve the qualified two-shard construction and split *each* shard's
 // local and remote searches across pairs. Require room on the weakest card.
 // The admission screen bounds payload, not elapsed time. Keep the original

@@ -12,6 +12,30 @@ static CagraWork profile(int n) {
   return {n, 96, 30, 4096, 32, 64, 4, 384, 20, 2, 8, 240*gib, 90*gib};
 }
 
+static void remote_profile() {
+  const auto eligible = [](int p = 96, int k = 30, int batch = 4096,
+      int iterations = 20, int major = 12, int minor = 0, bool single = true,
+      int width = 4, int queue = 384, int samples = 1, int team = 0,
+      int threads = 0) {
+    return owner_remote_profile(p, k, batch, iterations, major, minor, single,
+      width, queue, samples, team, threads);
+  };
+  assert(eligible() && eligible(64) && eligible(128));
+  for (int p : {0, 95, 129, 132}) assert(!eligible(p));
+  assert(!eligible(96, 29) && !eligible(96, 30, 4095));
+  assert(!eligible(96, 30, 4096, 12));
+  for (int rows : {0, 1, 2048, 4095, 4097}) assert(!owner_remote_threads(rows));
+  assert(owner_remote_threads(4096) == 256);
+  assert(!eligible(96, 30, 4096, 20, 9));
+  assert(!eligible(96, 30, 4096, 20, 12, 1));
+  assert(!eligible(96, 30, 4096, 20, 12, 0, false));
+  assert(!eligible(96, 30, 4096, 20, 12, 0, true, 2));
+  assert(!eligible(96, 30, 4096, 20, 12, 0, true, 4, 256));
+  assert(!eligible(96, 30, 4096, 20, 12, 0, true, 4, 384, 2));
+  assert(!eligible(96, 30, 4096, 20, 12, 0, true, 4, 384, 1, 8));
+  assert(!eligible(96, 30, 4096, 20, 12, 0, true, 4, 384, 1, 0, 128));
+}
+
 static void planner() {
   for (const int devices : {2, 3, 4, 5, 6, 8, 16}) {
     CagraHardware hw{std::vector<double>(devices, 94*gib),
@@ -178,6 +202,7 @@ static void query(int n, int groups, bool overlap, int workers, int batch) {
 }
 
 int main() {
+  remote_profile();
   planner();
   large_ids();
   for (int groups : {1,2}) for (bool overlap : {false,true}) {
