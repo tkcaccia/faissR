@@ -1,5 +1,10 @@
 # faissR 0.1.3
 
+- For eligible resident four-GPU CUDA self-searches, build two CAGRA
+  indexes and mirror each once. Each pair of GPUs processes a distinct
+  range of queries. The planner checks available memory and transfer size.
+  This requires a client that supports the paired query layout.
+
 - Speed up duplicate-neighbor repair for resident float32 inputs. A
   conservative distance bound skips distant candidates while keeping
   final distance comparisons and tie breaking in double precision.

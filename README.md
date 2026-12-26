@@ -133,8 +133,17 @@ headers and libraries discovered by `configure`.
   In replicated mode, `n.cores` limits concurrent CPU assembly while all
   requested GPUs can search. The limit is recorded as
   `search_timing$assembly_cpu_worker_limit`.
-  Replicated query counts sum to the row count. In hybrid mode, inspect
-  `search_timing$device_query_first` (one-based) and `shard_rows` per device.
+  Replicated query counts sum to the row count. Ordinary hybrid search
+  reports one-based starts in `search_timing$device_query_first`.
+  On four GPUs, eligible automatic rank-30 NN-descent searches at the 0.99
+  recall tier can instead build two shards and copy each once. Each pair of
+  GPUs handles part of both shards. It reranks the local candidates and
+  searches the other shard. This requires a compatible fastEmbedR client
+  and the cuVS 26.06 C++ build. The planner checks that the copies fit and
+  reduce data transfers. The original work scores precede this check.
+  When `distribution_plan$owner_query_layout` is `"paired_ranges_v1"`,
+  inspect `device_owner_first` and `device_remote_first` in `search_timing`
+  for the two one-based starting rows on each device.
   Query counts sum to the row count times the number of independent shards.
   Measure recall against exact queries for each
   distribution because their approximate indexes differ. This setting

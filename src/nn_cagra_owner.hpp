@@ -4,6 +4,7 @@
 #include "nn_cagra_distribution.hpp"
 #include "nn_cagra_search_worker.hpp"
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <limits>
@@ -14,6 +15,17 @@ namespace faissr {
 // Both runs cover the same disjoint contiguous reference partitions.
 inline double owner_extra_device(int rows, int batch) {
   return 4. * (32. * rows + 64. * batch);
+}
+
+// Explicit search payload only. The local rerank uploads 64 uint32 IDs,
+// the remote search uploads features. Both return 31 int64 + float pairs.
+struct OwnerSearchBytes {
+  double queries, ids, results;
+  double total() const { return queries + ids + results; }
+};
+
+inline OwnerSearchBytes owner_search_bytes(int p, double local, double remote) {
+  return {4. * p * remote, 256. * local, 12. * 31 * (local + remote)};
 }
 
 inline bool owner_admit(CagraPlan& plan, const CagraWork& work,
@@ -53,6 +65,55 @@ inline bool owner_admit(CagraPlan& plan, const CagraWork& work,
   return true;
 }
 
+// Preserve the qualified two-shard construction and split *each* shard's
+// local and remote searches across pairs. Require room on the weakest card.
+// The admission screen bounds payload, not elapsed time. Keep the original
+// placement for small fits where building larger shards dominated search.
+inline bool owner_mirrors(CagraPlan& plan, const CagraWork& w, bool api,
+                          bool automatic, double target) {
+  const int devices = plan.shards;
+  // Only one mirror of each reference shard has been qualified.
+  if (plan.selected != "sharded" || plan.groups != 1 || devices != 4 ||
+      w.assembly_workers < devices / 2 ||
+      w.n / devices / cagra_max_batch_rows < 128)
+    return false;
+  auto pair = plan;
+  const int groups = devices / 2;
+  const auto cost = cagra_capacity(w.n / 2 + w.n % 2, w.p, w.k, w.batch,
+                                   w.degree, w.intermediate);
+  pair.device = cost.device_bytes + 4. * w.batch * w.p;
+  pair.shards = 2;
+  pair.query_bytes = 2. * w.n * (4. * w.p + 12. * (w.k + 1.));
+  if (!owner_admit(pair, w, api, automatic, target)) return false;
+  // The base plan reserves the two builders. Mirrors share read-only raw
+  // IDs on the host, but own all device objects, staging and result banks.
+  pair.host += (groups - 1.) * w.batch * (8. * w.p + 96. * (w.k + 1));
+  pair.copy_bytes = (groups - 1.) * w.n * 4. * (w.p + w.degree);
+  // Even if every query on its home shard avoids an upload, each of
+  // the remaining shards needs all features. Charge all clone payloads.
+  const double lower = plan.query_bytes - 4. * w.n * w.p;
+  if (pair.host > w.host_budget || pair.device > w.host_budget ||
+      pair.query_bytes + pair.copy_bytes >= lower)
+    return false;
+  pair.groups = groups;
+  pair.workers = std::min(w.merge_workers, w.assembly_workers / groups);
+  pair.selected = "hybrid";
+  // These scores describe the released planner's initial alternatives.
+  // Do not present its two-group hybrid score as a forecast for this path.
+  pair.sharded_score = plan.sharded_score;
+  pair.score = 0.;
+  plan = pair;
+  return true;
+}
+
+// Split at whole batches using the larger shard as the canonical frontier.
+// This keeps the 2-card query batch sizes and boundaries even for odd n.
+inline CagraShard owner_range(const std::vector<CagraShard>& shards,
+    int batch, int groups, int group, int side) {
+  const auto cut = cagra_query_range(shards.at(0).rows, batch, groups, group);
+  return {cut.first, std::min(cut.rows, shards.at(side).rows - cut.first)};
+}
+
 struct OwnerStats {
   std::array<double, 2> reused{}, remote{}, owner_s{}, remote_s{};
   double read = 0, search = 0, merge = 0, overlap = 0;
@@ -63,7 +124,8 @@ struct OwnerStats {
 // No worker may call R. Abort and join before letting input or output escape.
 template<class Read, class Search, class Write, class Poll>
 OwnerStats owner_pairs(const std::vector<CagraShard>& shards, int batch,
-    int workers, bool overlap, Read read, Search search, Write write, Poll poll) {
+    int workers, bool overlap, Read read, Search search, Write write, Poll poll,
+    int groups = 1, int group = 0) {
   using Clock = std::chrono::steady_clock;
   using Time = Clock::time_point;
   using Seconds = std::chrono::duration<double>;
@@ -75,6 +137,8 @@ OwnerStats owner_pairs(const std::vector<CagraShard>& shards, int batch,
       shards[0].rows > std::numeric_limits<int>::max() - shards[1].rows)
     throw std::invalid_argument("Invalid paired CAGRA partition");
   const int n = shards[0].rows + shards[1].rows;
+  const auto range = owner_range(shards, batch, groups, group, 0);
+  const int end_row = range.first + range.rows;
   OwnerStats stats;
   Time merge_begin, merge_end;
   CagraSearchWorker devices[2];
@@ -84,12 +148,12 @@ OwnerStats owner_pairs(const std::vector<CagraShard>& shards, int batch,
   const auto drain = [&] {
     if (pipeline && pipeline->pending().valid()) pipeline->pending().get();
   };
-  for (int first = 0; first < shards[0].rows;) {
+  for (int first = range.first; first < end_row;) {
     poll();
     std::array<int, 2> rows{};
     const auto start = Clock::now();
     for (int r = 0; r < 2; ++r) {
-      rows[r] = std::min(batch, shards[r].rows - first);
+      rows[r] = std::min(batch, std::min(end_row, shards[r].rows) - first);
       if (rows[r]) read(r, shards[r].first + first, rows[r]);
     }
     const auto begin = Clock::now();
@@ -150,10 +214,46 @@ OwnerStats owner_pairs(const std::vector<CagraShard>& shards, int batch,
   }
   drain();
   for (int r = 0; r < 2; ++r)
-    if (stats.reused[r] != shards[r].rows ||
-        stats.remote[r] != shards[1-r].rows)
+    if (stats.reused[r] != owner_range(shards, batch, groups, group, r).rows ||
+        stats.remote[r] != owner_range(shards, batch, groups, group, 1-r).rows)
       throw std::runtime_error("CAGRA owner coverage failed");
   return stats;
+}
+
+// Only the calling thread polls R. A failed worker or interrupted caller
+// cancels the others and waits for their pending writes before unwinding.
+template<class Run, class Poll>
+std::vector<OwnerStats> owner_teams(int groups, const Run& run, Poll poll) {
+  if (groups != 1 && groups != 2)
+    throw std::invalid_argument("Invalid CAGRA pair count");
+  if (groups == 1) return {run(0, poll)};
+  std::atomic<bool> cancel{false};
+  std::vector<OwnerStats> results(groups);
+  std::vector<std::future<void>> tasks;
+  tasks.reserve(groups);
+  try {
+    for (int g = 0; g < groups; ++g) {
+      tasks.push_back(std::async(std::launch::async, [&, g] {
+        try {
+          results[g] = run(g, [&] {
+            if (cancel.load()) throw std::runtime_error("CAGRA pair aborted");
+          });
+        } catch (...) {
+          if (!cancel.exchange(true)) throw;
+        }
+      }));
+    }
+    for (auto& task : tasks) {
+      while (task.wait_for(std::chrono::milliseconds(20)) !=
+             std::future_status::ready) poll();
+      task.get();
+    }
+  } catch (...) {
+    cancel.store(true);
+    for (auto& task : tasks) if (task.valid()) task.wait();
+    throw;
+  }
+  return results;
 }
 
 } // namespace faissr
