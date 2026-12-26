@@ -240,3 +240,33 @@ test_that("resident float32 repair retains the smallest eligible ID across owner
     x[190L, 17L] <- NaN
     expect_error(repair(float::fl(x), 2L, 4L), "nonfinite")
 })
+
+test_that("float screening preserves exact duplicate anchors near ties", {
+    skip_if_not_installed("float")
+    normal <- matrix(2, 199L, 97L)
+    normal[1:34, ] <- 0
+    normal[35:199, 1L] <- seq_len(165)
+    normal[c(39L, 42L, 158L, 189L), ] <- 1
+    normal[39L, 7L] <- 1 + 2^-21
+    normal[42L, 7L] <- 1 + 2^-23
+    normal[158L, 7L] <- 1 - 2^-24
+    # A finite cutoff followed by rows whose squared norm exceeds FLT_MAX.
+    # Exercise sums below and above the normal float32 range, too.
+    path <- tempfile()
+    on.exit(unlink(path))
+    for (scale in 2^c(0, -80, 72)) {
+        scaled <- normal * scale
+        scaled[97:127, 97L] <- 2^64
+        x <- float::fl(scaled)
+        f <- duplicate_repair_fixture(float::dbl(x))
+        writeBin(as.numeric(t(f$data)), path, size = 4L, endian = "little")
+        file <- list(format = "f32", path = path, nrow = nrow(x),
+            ncol = ncol(x))
+        repair <- function(data, w) faissr_duplicate_graph_repairs(
+            data, f$ids, f$distances, 3L, workers = w)
+        truth <- repair(file, 1L)
+        expect_equal(truth$idx[1L, ], c(158, 189, 42))
+        for (n in c(1L, 2L, 4L))
+            expect_identical(repair(x, n), truth)
+    }
+})

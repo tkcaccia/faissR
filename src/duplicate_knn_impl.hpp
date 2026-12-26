@@ -227,8 +227,18 @@ bool duplicate_repair_owners(const BatchSource& source,
   const auto n = source.file.rows, cols = source.file.columns;
   if (!source.memory || !source.float32_data || queries.empty() ||
       sizeof(std::size_t) < 8 || !std::numeric_limits<double>::is_iec559 ||
-      n < lanes ||
+      !std::numeric_limits<float>::is_iec559 || n < lanes ||
       cols > work_limit / lanes / queries.size()) return false;
+  // Only discard rows that cannot beat the exact double-precision key.
+  // For d columns, the error in a float sum of squared differences is
+  // bounded by gamma(d+3) times the sum, plus an underflow allowance.
+  // Here d <= work_limit / lanes, so (d+3) * epsilon < 0.063. Padding
+  // by 8*(d+3) covers subtraction, the square, serial accumulation,
+  // rounding the cutoff and the double comparator's rounding error.
+  using F = std::numeric_limits<float>;
+  const double padding = 8.0 * (cols + 3);
+  const double inflate = 1.0 + padding * F::epsilon();
+  const double floor_error = padding * F::min();
   const auto tile = (lanes + 1) * cols;
   // Includes local query objects, their copied winners and allocator slack.
   const auto per_owner = 1024 + tile * sizeof(float) +
@@ -271,30 +281,32 @@ bool duplicate_repair_owners(const BatchSource& source,
         }
         if (invalid) break;
         for (auto& q : local[rank]) {
-          // A conservative filter only. Near ties, including differences
-          // from contraction, always use the original scalar comparator.
-          const double cutoff = q.found < slots ?
+          const double upper = q.found < slots ?
               std::numeric_limits<double>::infinity() :
-              q.hits[slots - 1].first *
-                (1 + 16 * cols * std::numeric_limits<double>::epsilon());
-          alignas(64) double sums[lanes]{};
-          // Keep the ordinary early exit when an entire tile is distant.
+              q.hits[slots - 1].first * inflate + floor_error;
+          // An unrepresentable bound disables rejection. All remaining
+          // candidates go through the same exact comparator as before.
+          const float cutoff = upper >= F::max() ? F::infinity() :
+              static_cast<float>(upper);
+          alignas(64) float sums[lanes]{};
           bool pruned = false;
-          for (std::uint64_t j = 0; j < cols; ++j) {
-            const double value = q.vector[j];
-            const float* p = packed + j * lanes;
+          for (std::uint64_t base = 0; base < cols; base += 16) {
+            const auto last = std::min(base + 16, cols);
+            for (auto j = base; j < last; ++j) {
+              const float value = q.vector[j];
+              const float* p = packed + j * lanes;
 #pragma omp simd
-            for (int a = 0; a < static_cast<int>(lanes); ++a) {
-              const double delta = value - p[a];
-              sums[a] += delta * delta;
+              for (int a = 0; a < static_cast<int>(lanes); ++a) {
+                const float delta = value - p[a];
+                sums[a] += delta * delta;
+              }
             }
-            if (j == 15 && cols > 16) {
-              int viable = 0;
+            if (last == cols) break;
+            int viable = 0;
 #pragma omp simd reduction(|:viable)
-              for (int a = 0; a < static_cast<int>(lanes); ++a)
-                viable |= sums[a] <= cutoff;
-              if (!viable) { pruned = true; break; }
-            }
+            for (int a = 0; a < static_cast<int>(lanes); ++a)
+              viable |= sums[a] <= cutoff;
+            if (!viable) { pruned = true; break; }
           }
           if (pruned) continue;
           for (std::uint64_t a = 0; a < count; ++a) {

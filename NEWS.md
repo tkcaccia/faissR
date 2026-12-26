@@ -1,5 +1,9 @@
 # faissR 0.1.3
 
+- Speed up duplicate-neighbor repair for resident float32 inputs. A
+  conservative distance bound skips distant candidates while keeping
+  final distance comparisons and tie breaking in double precision.
+
 - For eligible resident two-GPU CUDA self-searches, reuse NN-descent
   candidates on the GPU that owns each query and search the other shard
   with CAGRA. Automatic selection checks the recall tier, graph settings
