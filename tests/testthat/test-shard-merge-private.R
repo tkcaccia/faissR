@@ -125,6 +125,8 @@ test_that("private shard merge preserves exact IDs and distances", {
     expect_error(faissR_test_merge_shard(wide), "files must not alias")
     expect_false(file.exists(wide_paths[[1L]]))
     wide$distances_path <- wide_paths[[2L]]
+    # The first shard may find just one output from a previous attempt.
+    expect_true(file.create(wide_paths[[1L]]))
     wide$distances[1L, 1L] <- 2^128
     expect_error(faissR_test_merge_shard(wide), "invalid neighbor")
     expect_equal(file.size(wide_paths), c(0, 0))
@@ -133,6 +135,14 @@ test_that("private shard merge preserves exact IDs and distances", {
     expect_equal(file.size(wide_paths), c(8, 4))
     expect_identical(readBin(wide_paths[[2L]], numeric(), n = 1L, size = 4L),
         wide$distances[1L, 1L])
+
+    if (.Platform$OS.type == "unix") {
+        # The two names only become aliases when the first stream opens.
+        unlink(wide_paths)
+        expect_true(file.symlink(wide_paths[[1L]], wide_paths[[2L]]))
+        expect_error(faissR_test_merge_shard(wide), "files must not alias")
+        expect_equal(file.size(wide_paths), c(0, 0))
+    }
 
     if (Sys.info()[["sysname"]] != "Linux") return(invisible(NULL))
     unlink(wide_paths)

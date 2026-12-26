@@ -1,5 +1,13 @@
 # faissR 0.1.3
 
+- Allow new shard output files on macOS. Reject two paths to the same
+  file before writing either neighbor IDs or distances.
+
+- Check the duplicate-neighbor repair budget before R can expand
+  deferred matrices. Reserve each distinct ALTREP input once, even
+  when R may already have cached it. Ordinary matrices need no extra
+  reservation.
+
 - For eligible resident CAGRA searches on paired SM120 GPUs, request
   256 threads per block for full batches of 4,096 queries sent to the
   other shard. Partial batches retain the automatic cuVS setting.

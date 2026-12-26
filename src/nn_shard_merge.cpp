@@ -29,18 +29,15 @@ void check_file_size(const std::string& path, std::uint64_t expected,
   }
 }
 
-void check_distinct_outputs(const std::string& indices_path,
-                            const std::string& distances_path) {
+void check_distinct_output_names(const std::string& indices_path,
+                                 const std::string& distances_path) {
   std::error_code error;
   const auto ids = std::filesystem::weakly_canonical(indices_path, error);
   if (error) Rcpp::stop("Cannot resolve the sharded KNN index path.");
   const auto values = std::filesystem::weakly_canonical(distances_path, error);
   if (error) Rcpp::stop("Cannot resolve the sharded KNN distance path.");
-  if (ids == values || std::filesystem::equivalent(ids, values, error)) {
+  if (ids == values) {
     Rcpp::stop("Sharded KNN index and distance files must not alias.");
-  }
-  if (error && error != std::errc::no_such_file_or_directory) {
-    Rcpp::stop("Cannot verify distinct sharded KNN output files.");
   }
 }
 
@@ -136,6 +133,13 @@ void merge_shard(const std::string& indices_path,
   std::fstream ids(indices_path, flags);
   std::fstream values(distances_path, flags);
   if (!ids || !values) Rcpp::stop("Cannot open sharded KNN partial files.");
+  // equivalent() requires existing paths on some platforms. Neither stream
+  // truncates, so check file identity after creation and before any write.
+  std::error_code error;
+  if (std::filesystem::equivalent(indices_path, distances_path, error)) {
+    Rcpp::stop("Sharded KNN index and distance files must not alias.");
+  }
+  if (error) Rcpp::stop("Cannot verify distinct sharded KNN output files.");
   const int block_rows = std::min(indices.nrow(),
     std::max(1, std::min(10000, 1000000 / k)));
   std::vector<Id> old_ids(
@@ -238,7 +242,7 @@ extern "C" SEXP faissR_merge_knn_shard_v1(SEXP arguments) {
       query_rows > n_queries - query_first + 1) {
     Rcpp::stop("Invalid sharded KNN merge dimensions.");
   }
-  check_distinct_outputs(indices_path, distances_path);
+  check_distinct_output_names(indices_path, distances_path);
   if (wide_index_path(indices_path)) {
     merge_shard<std::uint64_t>(indices_path, distances_path, indices, distances,
       query_first, shard_first, shard_rows, n_vertices, k, first_shard,

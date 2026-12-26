@@ -549,14 +549,13 @@ Rcpp::List duplicate_graph_repairs(Rcpp::List args) {
   const auto width = positive_integer(args["k"], "k");
   const auto workers = positive_integer(args["workers"], "workers");
   auto memory = positive_integer(args["max_bytes"], "memory_limit");
-  // Accessing Rcpp matrices or their pointers may expand ALTREP storage.
-  // Reserve space before constructing either reader. Existing contiguous
-  // data and aliases do not require another copy.
+  // Even DATAPTR_OR_NULL can expand a wrapped ALTREP vector (R 4.6.2).
+  // Budget each distinct ALTREP payload before requesting any pointer.
+  // Plain matrices already have storage. Aliases share one reservation.
   for (auto buffer = buffers.begin(); buffer != buffers.end(); ++buffer) {
     const SEXP values = *buffer;
     const auto type = TYPEOF(values);
     if ((type != INTSXP && type != REALSXP) || !ALTREP(values) ||
-        DATAPTR_OR_NULL(values) != nullptr ||
         std::find(buffers.begin(), buffer, values) != buffer) continue;
     const auto element_bytes = type == INTSXP ? sizeof(int) : sizeof(double);
     const auto count = static_cast<std::uint64_t>(XLENGTH(values));

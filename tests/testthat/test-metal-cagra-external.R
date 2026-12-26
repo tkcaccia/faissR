@@ -6,8 +6,10 @@ test_that("the external Metal CAGRA entry point has a CPU-build stub", {
 
 test_that("external Metal CAGRA keeps shard-local IDs and excludes self", {
     skip_if_not(faissR:::nn_metal_available_cpp(), "Metal is required")
-    old <- options(faissR.metal_cagra_tiled = NULL,
+    # Require tiles so unsupported devices report the capability error.
+    old <- options(faissR.metal_cagra_tiled = TRUE,
         faissR.metal_cagra_tile_rows = 4096L,
+        faissR.metal_cagra_nn_descent = NULL,
         faissR.metal_cagra_search_profile = NULL)
     on.exit(options(old), add = TRUE)
     set.seed(83L)
@@ -30,14 +32,19 @@ test_that("external Metal CAGRA keeps shard-local IDs and excludes self", {
         first = reference_first, nrow = n)
     cap <- 512 * 1024^2
     builder <- faissR:::file_metal_cagra_build_cpp
+    expected <- "metal_nn_descent_overlapping_tiles"
     index <- tryCatch(builder(reference, k, cap, .99), error = identity)
-    if (inherits(index, "error") &&
-        grepl("requires an Apple8|requires macOS", conditionMessage(index))) {
-        skip(conditionMessage(index))
+    if (inherits(index, "error")) {
+        unsupported <- c("Tiled Metal CAGRA requires an Apple8 or newer GPU",
+            "Tiled Metal CAGRA requires macOS 13 or newer")
+        if (!conditionMessage(index) %in% unsupported) stop(index)
+        # Keep the external query checks on older devices in automatic mode.
+        options(faissR.metal_cagra_tiled = NULL)
+        expected <- "metal_ivf"
+        index <- builder(reference, k, cap, .99)
     }
-    if (inherits(index, "error")) stop(index)
     on.exit(faissR:::file_metal_cagra_release_cpp(index$pointer), add = TRUE)
-    expect_identical(index$params$builder, "metal_nn_descent_overlapping_tiles")
+    expect_identical(index$params$builder, expected)
     native_query <- faissR:::file_metal_cagra_query_cpp
     search <- function(row, count = 1L)
         native_query(index$pointer, source, row, count, reference_first)

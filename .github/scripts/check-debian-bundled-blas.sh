@@ -57,20 +57,22 @@ for (metric in c("euclidean", "cosine", "correlation")) {
 cat("Debian bundled-BLAS functional smoke passed\n")
 ' > "$log_dir/smoke.log" 2>&1
 
-if FAISSR_NUMERICAL_LIBS=-lfaissr_missing_blas sh configure \
+# Run standalone probes with the R paths used by R CMD INSTALL.
+# The bundled build includes $(R_SHARE_DIR)/make/vars.mk via Makeconf.
+if FAISSR_NUMERICAL_LIBS=-lfaissr_missing_blas R CMD sh configure \
     > "$log_dir/invalid-override.log" 2>&1; then
   echo 'An invalid explicit numerical provider was accepted.' >&2
   exit 1
 fi
 grep 'FAISS version, ABI or numerical-library probe failed' \
   "$log_dir/invalid-override.log"
-FAISSR_NUMERICAL_LIBS='-llapack -lblas' sh configure \
+FAISSR_NUMERICAL_LIBS='-llapack -lblas' R CMD sh configure \
   > "$log_dir/valid-override.log" 2>&1
 grep -- '-llapack -lblas' src/Makevars
 
 # An R configuration that already has complete external libraries needs no extra.
 printf 'LAPACK_LIBS = -llapack\nBLAS_LIBS = -lblas\n' > "$work/external-Makevars"
-R_MAKEVARS_USER="$work/external-Makevars" sh configure \
+R_MAKEVARS_USER="$work/external-Makevars" R CMD sh configure \
   > "$log_dir/external-config.log" 2>&1
 grep 'extra numerical libraries: (R libraries)' \
   "$log_dir/external-config.log"

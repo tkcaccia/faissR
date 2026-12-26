@@ -109,9 +109,28 @@ test_that("resident ALTREP buffers are supported under the memory limit", {
         distances + 0, 1L, memory_limit = 128 * 1024)
     expect_identical(lazy, eager)
     expect_length(lazy$rows, 0L)
-    # The graph's distances now have contiguous storage.
+    # A pointer probe itself can allocate. Reserve even for a reused
+    # wrapper, and do not charge an ordinary contiguous matrix.
+    expect_error(faissr_duplicate_graph_repairs(fixture$data, fixture$ids,
+        distances, 1L, memory_limit = 80 * 1024), "memory limit")
     expect_identical(faissr_duplicate_graph_repairs(fixture$data, fixture$ids,
-        distances, 1L, memory_limit = 80 * 1024), lazy)
+        distances + 0, 1L, memory_limit = 80 * 1024), lazy)
+})
+
+test_that("duplicate repair reserves shared ALTREP storage only once", {
+    fixture <- duplicate_repair_fixture()
+    values <- function() {
+        x <- as.double(seq_len(nrow(fixture$data) * 30L))
+        dim(x) <- dim(fixture$ids)
+        x
+    }
+    shared <- values()
+    # 96 KiB permits one 17,520-byte payload above the 64 KiB overhead.
+    expect_error(faissr_duplicate_graph_repairs(shared, fixture$ids,
+        values(), 1L, memory_limit = 96 * 1024), "memory limit")
+    result <- faissr_duplicate_graph_repairs(shared, fixture$ids, shared,
+        1L, memory_limit = 96 * 1024)
+    expect_length(result$rows, 0L)
 })
 
 test_that("extreme finite double distances remain eligible and correctly ranked", {
