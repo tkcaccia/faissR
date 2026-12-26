@@ -214,6 +214,113 @@ void consider_duplicate_repair_hit(DuplicateRepairQuery<Value>& query,
   std::copy_n(row, columns, query.selected_vectors.data() + position * columns);
 }
 
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(__FAST_MATH__) && \
+    (!defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
+// The resident float32 matrix is column-major. Read each reference row
+// once, evaluating 32 independent squared norms in feature order. Each
+// owner retains only the best distinct vectors in its contiguous ID range.
+bool duplicate_repair_owners(const BatchSource& source,
+    std::vector<DuplicateRepairQuery<float>>& queries,
+    const std::vector<std::pair<DuplicateRepairGraph::Id, std::size_t>>& patches,
+    std::size_t slots, int workers, std::uint64_t available) {
+  constexpr std::uint64_t lanes = 32, work_limit = 16 * 1024 * 1024;
+  const auto n = source.file.rows, cols = source.file.columns;
+  if (!source.memory || !source.float32_data || queries.empty() ||
+      sizeof(std::size_t) < 8 || !std::numeric_limits<double>::is_iec559 ||
+      n < lanes ||
+      cols > work_limit / lanes / queries.size()) return false;
+  const auto tile = (lanes + 1) * cols;
+  // Includes local query objects, their copied winners and allocator slack.
+  const auto per_owner = 1024 + tile * sizeof(float) +
+    queries.size() * (512 + slots * cols * sizeof(float));
+  const int owners = static_cast<int>(std::min<std::uint64_t>({
+    static_cast<std::uint64_t>(std::min({workers, omp_get_max_threads(),
+        omp_get_thread_limit(), omp_get_num_procs()})), n / lanes,
+    available / per_owner}));
+  if (!owners) return false;
+  std::vector<std::vector<DuplicateRepairQuery<float>>> local(owners, queries);
+  std::vector<float> scratch(owners * tile);
+  const auto span = std::min<std::uint64_t>(65536,
+      work_limit / (lanes * cols * queries.size()) * lanes);
+  const auto longest = (n - 1) / owners + 1;
+  for (std::uint64_t offset = 0; offset < longest; offset += span) {
+    Rcpp::checkUserInterrupt();
+    int invalid = 0;
+#pragma omp parallel for num_threads(owners) schedule(static) reduction(|:invalid) if(owners > 1)
+    for (int rank = 0; rank < owners; ++rank) {
+      const auto begin = n * rank / owners + offset;
+      const auto end = std::min(n * (rank + 1) / owners, begin + span);
+      if (begin >= end) continue;
+      float* packed = scratch.data() + rank * tile;
+      float* row = packed + lanes * cols;
+      auto next = std::lower_bound(patches.begin(), patches.end(), begin + 1,
+          [](const auto& item, std::uint64_t id) { return item.first < id; });
+      for (auto first = begin; first < end; first += lanes) {
+        const auto count = std::min(lanes, end - first);
+        bool eligible[lanes]{};
+        for (std::uint64_t a = 0; a < count; ++a) {
+          if (next != patches.end() && next->first == first + a + 1) ++next;
+          else eligible[a] = true;
+        }
+        for (std::uint64_t j = 0; j < cols; ++j) {
+          float* p = packed + j * lanes;
+          std::memcpy(p, source.float32_data + j * source.memory_rows +
+              source.file.first + first, count * sizeof(float));
+          for (std::uint64_t a = 0; a < count; ++a)
+            if (!std::isfinite(p[a])) invalid = 1;
+        }
+        if (invalid) break;
+        for (auto& q : local[rank]) {
+          // A conservative filter only. Near ties, including differences
+          // from contraction, always use the original scalar comparator.
+          const double cutoff = q.found < slots ?
+              std::numeric_limits<double>::infinity() :
+              q.hits[slots - 1].first *
+                (1 + 16 * cols * std::numeric_limits<double>::epsilon());
+          alignas(64) double sums[lanes]{};
+          // Keep the ordinary early exit when an entire tile is distant.
+          bool pruned = false;
+          for (std::uint64_t j = 0; j < cols; ++j) {
+            const double value = q.vector[j];
+            const float* p = packed + j * lanes;
+#pragma omp simd
+            for (int a = 0; a < static_cast<int>(lanes); ++a) {
+              const double delta = value - p[a];
+              sums[a] += delta * delta;
+            }
+            if (j == 15 && cols > 16) {
+              int viable = 0;
+#pragma omp simd reduction(|:viable)
+              for (int a = 0; a < static_cast<int>(lanes); ++a)
+                viable |= sums[a] <= cutoff;
+              if (!viable) { pruned = true; break; }
+            }
+          }
+          if (pruned) continue;
+          for (std::uint64_t a = 0; a < count; ++a) {
+            if (!eligible[a] || sums[a] > cutoff) continue;
+            for (std::uint64_t j = 0; j < cols; ++j) row[j] = packed[j * lanes + a];
+            consider_duplicate_repair_hit(q, row, first + a + 1, cols, slots);
+          }
+        }
+      }
+    }
+    if (invalid) Rcpp::stop("Resident KNN input contains nonfinite float32 values");
+  }
+  // Earlier owners have smaller IDs, including for equal vectors. Reuse
+  // the retained feature values so merging never reads the input again.
+  for (const auto& owner : local) {
+    Rcpp::checkUserInterrupt();
+    for (std::size_t g = 0; g < queries.size(); ++g)
+      for (std::size_t j = 0; j < owner[g].found; ++j)
+        consider_duplicate_repair_hit(queries[g],
+            owner[g].selected_vectors.data() + j * cols,
+            owner[g].hits[j].second, cols, slots);
+  }
+  return true;
+}
+#endif
+
 template<class Value>
 Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
     DuplicateRepairGraph& graph, std::size_t slots, std::uint64_t max_bytes,
@@ -313,7 +420,16 @@ Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
     }
     first += count;
   }
-  if (!queries.empty()) {
+  bool searched = false;
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(__FAST_MATH__) && \
+    (!defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
+  if constexpr (std::is_same_v<Value, float>) {
+    // The ordinary data block is not allocated on the owner route.
+    searched = duplicate_repair_owners(source, queries, patches, slots,
+        workers, max_bytes - used + data_block_rows * feature_bytes);
+  }
+#endif
+  if (!queries.empty() && !searched) {
     std::vector<Value> block(data_block_rows * columns);
     std::size_t patch_cursor = 0;
 #ifdef _OPENMP

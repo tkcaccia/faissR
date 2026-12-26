@@ -204,3 +204,39 @@ test_that("malformed candidate graphs and implicit integer conversion fail", {
     expect_error(faissr_duplicate_graph_repairs(integers, fixture$ids,
         fixture$distances, 1L), "requires double or float32")
 })
+
+test_that("resident float32 repair retains the smallest eligible ID across owners", {
+    skip_if_not_installed("float")
+    n <- 263L
+    x <- matrix(0, n, 17L)
+    x[, 1L] <- seq_len(n) + 10
+    x[1:32, 1L] <- 0
+    x[101:132, 1L] <- 0.25
+    x[c(41L, 199L), 1L] <- 1
+    x[c(70L, 201L), 1L] <- -1
+    x[262L, 1L] <- 2
+    x[263L, 1L] <- -2
+    fixture <- duplicate_repair_fixture(x)
+    # A rounded-to-zero KNN row with different vectors remains an anchor.
+    fixture$distances[41L, ] <- 0
+    file <- tempfile()
+    on.exit(unlink(file))
+    writeBin(as.numeric(t(x)), file, size = 4L, endian = "little")
+    reference <- list(format = "f32", path = file, nrow = n, ncol = ncol(x))
+    parent <- float::fl(rbind(10, x, 20))
+    view <- list(format = "view", nrow = n, first = 2L,
+        source = list(format = "memory", data = parent,
+            nrow = n + 2L, ncol = ncol(x)))
+    repair <- function(source, slots, workers) faissr_duplicate_graph_repairs(
+        source, fixture$ids, fixture$distances, slots, workers = workers)
+    for (slots in 1:3) {
+        control <- repair(reference, slots, 1L)
+        expect_equal(control$idx[1L, ], c(41, 70, 262)[seq_len(slots)])
+        for (threads in 1:4) {
+            expect_identical(repair(float::fl(x), slots, threads), control)
+            expect_identical(repair(view, slots, threads), control)
+        }
+    }
+    x[190L, 17L] <- NaN
+    expect_error(repair(float::fl(x), 2L, 4L), "nonfinite")
+})
