@@ -8,10 +8,14 @@
 #if CUVS_VERSION_MAJOR == 26 && CUVS_VERSION_MINOR == 6
 #define FAISSR_CAGRA_OWNER_2606
 namespace faissr {
+struct OwnerBuildTiming {
+  double descent = 0., prepare = 0., prune = 0., upload = 0.;
+  double probe = 0., initial = -1., final = -1., retry = 0.;
+};
 void build_owner_graph(const float*, int, int, std::vector<std::uint32_t>&,
-                       std::vector<std::uint32_t>&);
+                       std::vector<std::uint32_t>&, OwnerBuildTiming&, int);
 cudaError_t rank_owner_graph(const float*, const std::uint32_t*, int, int,
-                             int, int, std::int64_t*, float*);
+                             int, int, std::int64_t*, float*, bool);
 }
 #endif
 #endif

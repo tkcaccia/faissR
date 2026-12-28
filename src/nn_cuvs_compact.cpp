@@ -645,33 +645,62 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
 } // namespace faissr
 
 #include "nn_cagra_owner_cuda.hpp"
+#include "nn_cagra_union.hpp"
+#include <math_constants.h>
 #if defined(FAISSR_CAGRA_OWNER_2606)
+#include "nn_cagra_owner_check.cuh"
+#include "nn_cagra_merged.cuh"
 namespace faissr {
 void build_owner_graph(const float* data, int rows, int features,
                        std::vector<std::uint32_t>& raw,
-                       std::vector<std::uint32_t>& pruned) {
+                       std::vector<std::uint32_t>& pruned,
+                       OwnerBuildTiming& timing, int rounds) {
   namespace nd = cuvs::neighbors::nn_descent;
   constexpr auto metric = cuvs::distance::DistanceType::L2Expanded;
   if (!data || rows <= 96 || features < 1 || features > 128)
     throw std::invalid_argument("Unsupported CAGRA owner shape");
+  const auto started = Clock::now();
   raw.resize(std::size_t(rows) * 64);
   raft::resources res;
   nd::index_params params(64, metric);
   if (params.intermediate_graph_degree != 96)
     throw std::runtime_error("Unexpected NN-descent construction degree");
-  params.max_iterations = 20;
+  if (rounds != 20 && rounds != 8)
+    throw std::invalid_argument("Invalid CAGRA owner iteration limit");
   params.return_distances = false;
   auto input = raft::make_device_matrix_view<const float, int64_t>(
     data, rows, features);
   auto graph = raft::make_host_matrix_view<uint32_t, int64_t>(
     raw.data(), rows, 64);
-  {
+  auto construct = [&](int limit) {
+    params.max_iterations = limit;
     auto index = nd::build(res, params, input, graph);
     raft::resource::sync_stream(res);
     if (index.size() != unsigned(rows) || index.graph_degree() != 64 ||
         index.metric() != metric || index.graph().data_handle() != raw.data() ||
         index.distances()) throw std::runtime_error("Invalid NN-descent graph");
+  };
+  construct(rounds);
+  timing.descent = elapsed(started);
+  if (rounds == 8) {
+    // Only the automatic short-build route can reach this branch. Reuse
+    // the same host graph, device data and worker team on a single retry.
+    auto probe = [&]() {
+      const auto start = Clock::now();
+      double value = owner_check::score(data, raw.data(), rows, features);
+      timing.probe += elapsed(start);
+      return value;
+    };
+    timing.initial = timing.final = probe();
+    if (timing.initial < 0.90) {
+      const auto retry = Clock::now();
+      construct(20);
+      timing.retry = elapsed(retry);
+      timing.descent += timing.retry;
+      timing.final = probe();
+    }
   }
+  const auto preparing = Clock::now();
   for (auto id : raw) if (id >= unsigned(rows))
     throw std::runtime_error("Invalid NN-descent owner ID");
   // optimize accepts a mutable graph view, so protect the original neighbor IDs.
@@ -681,8 +710,13 @@ void build_owner_graph(const float* data, int rows, int features,
     copy.data(), rows, 64);
   auto out = raft::make_host_matrix_view<uint32_t, int64_t>(
     pruned.data(), rows, 32);
+  timing.prepare = elapsed(preparing);
+  // The helper takes host matrices and may submit GPU work. Include its
+  // stream wait in pruning, separate from host validation and allocation.
+  const auto pruning = Clock::now();
   cuvs::neighbors::cagra::helpers::optimize(res, source, out);
   raft::resource::sync_stream(res);
+  timing.prune = elapsed(pruning);
   for (auto id : pruned) if (id >= unsigned(rows))
     throw std::runtime_error("Invalid pruned CAGRA owner ID");
 }
@@ -745,11 +779,90 @@ __global__ void rank_own_rows(const float* x, const uint32_t* graph, int first,
 }
 }
 
+namespace {
+// The cuVS walk and NN-descent share the same reference. Recompute every
+// candidate distance with the same reduction, including duplicates. Never
+// compare a cuVS L2Expanded result to a recomputed local distance.
+__global__ void fuse_own_rows(const float* x, const uint32_t* graph,
+    int first, int count, int n, int p, int64_t* result, float* distance) {
+  namespace u = owner_union;
+  constexpr unsigned mask = 0xffffffffu;
+  const int row = blockIdx.x * blockDim.y + threadIdx.y;
+  const int lane = threadIdx.x;
+  if (row >= count) return;
+  __shared__ float distances[8][u::width];
+  __shared__ uint32_t keys[8][u::width];
+  auto* d = distances[threadIdx.y];
+  auto* ids = keys[threadIdx.y];
+  auto* local = result + std::size_t(row) * u::walk;
+  auto* out = distance + std::size_t(row) * u::walk;
+  const auto* raw = graph + std::size_t(row) * u::raw;
+  const auto* query = x + std::size_t(first + row) * p;
+  float v[4]{};
+  #pragma unroll
+  for (int t = 0; t < 4; ++t)
+    if (lane + 32*t < p) v[t] = query[lane + 32*t];
+  bool invalid = false;
+  for (int i = 0; i < u::raw + u::walk; ++i) {
+    const auto id = u::read_id(raw, local, i, n);
+    invalid |= id == u::pad;
+    const auto* ref = x + std::size_t(id == u::pad ? 0 : id) * p;
+    float sum = 0;
+    #pragma unroll
+    for (int t = 0; t < 4; ++t) if (lane + 32*t < p) {
+      const float diff = ref[lane + 32*t] - v[t];
+      sum += diff * diff;
+    }
+    for (int w = 16; w; w >>= 1) sum += __shfl_down_sync(mask, sum, w);
+    if (!lane) {
+      invalid |= !isfinite(sum);
+      d[i] = sum;
+      ids[i] = id;
+    }
+  }
+  // A rejected row is visible to the existing host count check.
+  if (__any_sync(mask, invalid)) {
+    if (lane < u::walk) { local[lane] = -1; out[lane] = 0; }
+    return;
+  }
+  for (int i = u::raw + u::walk + lane; i < u::width; i += 32) {
+    d[i] = CUDART_INF_F;
+    ids[i] = u::pad;
+  }
+  __syncwarp();
+  for (int stage = 2; stage <= u::width; stage <<= 1) {
+    for (int stride = stage / 2; stride; stride >>= 1) {
+      u::compare(d, ids, stage, stride, lane);
+      u::compare(d, ids, stage, stride, lane + 32);
+      __syncwarp();
+    }
+  }
+  int valid = 0;
+  for (int pass = 0; pass < u::width / 32; ++pass) {
+    const int at = 32*pass + lane;
+    const bool keep = u::unique(ids, at);
+    const auto bits = __ballot_sync(mask, keep);
+    const int target = valid + __popc(bits & ((1u << lane) - 1));
+    if (keep && target < u::walk) {
+      local[target] = ids[at];
+      out[target] = d[at];
+    }
+    valid += __popc(bits);
+    if (valid >= u::walk) break;
+  }
+  if (lane >= valid && lane < u::walk) { local[lane] = -1; out[lane] = 0; }
+}
+}
+
 cudaError_t rank_owner_graph(const float* x, const uint32_t* graph, int first,
-    int count, int n, int p, int64_t* ids, float* d) {
+    int count, int n, int p, int64_t* ids, float* d, bool fuse) {
   if (!x || !graph || !ids || !d || first < 0 || count < 1 || count > 4096 ||
       p < 1 || p > 128 || first > n - count) return cudaErrorInvalidValue;
-  rank_own_rows<<<(count+7)/8, dim3(32,8)>>>(x, graph, first, count, p, ids, d);
+  if (fuse)
+    fuse_own_rows<<<(count+7)/8, dim3(32,8)>>>(x, graph, first, count, n, p,
+                                               ids, d);
+  else
+    rank_own_rows<<<(count+7)/8, dim3(32,8)>>>(x, graph, first, count, p, ids, d);
   return cudaGetLastError();
 }
 } // namespace faissr

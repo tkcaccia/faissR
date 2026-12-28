@@ -65,15 +65,57 @@ inline bool owner_admit(CagraPlan& plan, const CagraWork& work,
   return true;
 }
 
-// The SM120 profile applies only to full remote batches. Keep any cuVS
-// launch override and use the original automatic policy on partial batches.
+// Retain explicit cuVS settings and automatic scheduling for partial batches.
 inline bool owner_remote_profile(int p, int k, int batch, int iterations,
     int major, int minor, bool single_cta, std::size_t width,
     std::size_t queue, std::size_t samples, std::size_t team,
-    std::size_t threads) {
+    std::size_t threads, bool fused = false) {
   return p > 0 && p <= 128 && p % 4 == 0 && k == 30 && batch == 4096 &&
-    iterations == 20 && major == 12 && minor == 0 && single_cta &&
+    iterations == (fused ? 8 : 20) && major == 12 && minor == 0 && single_cta &&
     width == 4 && queue == 384 && samples == 1 && !team && !threads;
+}
+
+// The local walk also has 64 unpruned candidates. Keep the remote queue
+// at its admitted size on every rank. cuVS 26.06 on SM 120 can reject
+// consecutive queue-256 searches across devices, even on separate threads.
+constexpr std::size_t owner_local_queue = 128;
+constexpr std::size_t owner_initial_queue = 384;
+
+template<class Search>
+class OwnerLocalQueue {
+ public:
+  explicit OwnerLocalQueue(Search& search, std::size_t queue = owner_local_queue)
+    : search_(search), saved_(search.itopk_size) {
+    if (saved_ != owner_initial_queue || (queue != owner_local_queue &&
+        queue != owner_initial_queue))
+      throw std::logic_error("Unexpected initial owner search queue");
+    search_.itopk_size = queue;
+  }
+  ~OwnerLocalQueue() { search_.itopk_size = saved_; }
+  OwnerLocalQueue(const OwnerLocalQueue&) = delete;
+  OwnerLocalQueue& operator=(const OwnerLocalQueue&) = delete;
+ private:
+  Search& search_;
+  std::size_t saved_;
+};
+
+// Each device has its own search object. Restore it before a local walk,
+// including after a failed launch or readback. Count only completed rows.
+template<class Search, class Run>
+void paired_remote_call(Search& search, std::size_t queue, int rows,
+                        double& completed, Run run) {
+  if (search.itopk_size != owner_initial_queue || rows <= 0 ||
+      queue != owner_initial_queue)
+    throw std::logic_error("Unexpected remote CAGRA search profile");
+  struct Restore {
+    Search& search;
+    const std::size_t saved;
+    ~Restore() { search.itopk_size = saved; }
+  } restore{search, search.itopk_size};
+  run();
+  if (search.itopk_size != queue)
+    throw std::logic_error("Remote CAGRA search queue changed");
+  completed += rows;
 }
 
 inline int owner_remote_threads(int rows) {
@@ -87,8 +129,8 @@ inline int owner_remote_threads(int rows) {
 inline bool owner_mirrors(CagraPlan& plan, const CagraWork& w, bool api,
                           bool automatic, double target) {
   const int devices = plan.shards;
-  // Only one mirror of each reference shard has been qualified.
-  if (plan.selected != "sharded" || plan.groups != 1 || devices != 4 ||
+  if (plan.selected != "sharded" || plan.groups != 1 ||
+      (devices != 4 && devices != 8) ||
       w.assembly_workers < devices / 2 ||
       w.n / devices / cagra_max_batch_rows < 128)
     return false;
@@ -114,7 +156,7 @@ inline bool owner_mirrors(CagraPlan& plan, const CagraWork& w, bool api,
   pair.workers = std::min(w.merge_workers, w.assembly_workers / groups);
   pair.selected = "hybrid";
   // These scores describe the released planner's initial alternatives.
-  // Do not present its two-group hybrid score as a forecast for this path.
+  // Its conventional hybrid score does not model paired search.
   pair.sharded_score = plan.sharded_score;
   pair.score = 0.;
   plan = pair;
@@ -127,6 +169,26 @@ inline CagraShard owner_range(const std::vector<CagraShard>& shards,
     int batch, int groups, int group, int side) {
   const auto cut = cagra_query_range(shards.at(0).rows, batch, groups, group);
   return {cut.first, std::min(cut.rows, shards.at(side).rows - cut.first)};
+}
+
+// Build and replication finish before query tiles are allocated. Each extra
+// pair already reserves two feature tiles, enough for independent uploaders.
+// Four devices retain one lane. Eight use one per copy where workers permit.
+template<class Send, class Join>
+int owner_uploads(int devices, int workers, Send send, Join join) {
+  if ((devices != 4 && devices != 8) || workers < 1)
+    throw std::invalid_argument("Invalid CAGRA mirror pool");
+  const int lanes = devices == 4 ? 1 : std::min(devices - 2, workers);
+  std::vector<std::future<int>> tasks;
+  tasks.reserve(lanes);
+  for (int lane = 0; lane < lanes; ++lane) {
+    tasks.emplace_back(std::async(std::launch::async, [&, lane] {
+      for (int rank = 2 + lane; rank < devices; rank += lanes) send(rank);
+      return lane;
+    }));
+  }
+  for (auto& task : tasks) join(task);
+  return lanes;
 }
 
 struct OwnerStats {
@@ -239,7 +301,7 @@ OwnerStats owner_pairs(const std::vector<CagraShard>& shards, int batch,
 // cancels the others and waits for their pending writes before unwinding.
 template<class Run, class Poll>
 std::vector<OwnerStats> owner_teams(int groups, const Run& run, Poll poll) {
-  if (groups != 1 && groups != 2)
+  if (groups != 1 && groups != 2 && groups != 4)
     throw std::invalid_argument("Invalid CAGRA pair count");
   if (groups == 1) return {run(0, poll)};
   std::atomic<bool> cancel{false};

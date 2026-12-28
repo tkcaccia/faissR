@@ -20,6 +20,7 @@
 #include "nn_cagra_build.hpp"
 #include "nn_cagra_capacity.hpp"
 #include "nn_cagra_distribution.hpp"
+#include "nn_cagra_union.hpp"
 #include "nn_cagra_merge.hpp"
 #include "nn_cagra_search_worker.hpp"
 
@@ -28,6 +29,10 @@
 #include "nn_cagra_owner_cuda.hpp"
 #ifdef FAISSR_CAGRA_OWNER_2606
 #include "nn_cagra_owner.hpp"
+#include "nn_cagra_merged.hpp"
+#include "nn_cagra_pilot.hpp"
+#include "nn_cagra_mirror_queue.hpp"
+#include "nn_cagra_mirror_pack.hpp"
 #endif
 #endif
 #include <cuvs/core/c_api.h>
@@ -1177,6 +1182,7 @@ struct FileCagraIndex {
   DeviceBuffer replica_graph;
 #ifdef FAISSR_CAGRA_OWNER_2606
   std::vector<uint32_t> owner_ids, owner_pruned;
+  faissr::OwnerBuildTiming owner_timing;
   DeviceBuffer owner_tile;
 #endif
   CagraIndex index;
@@ -1236,14 +1242,15 @@ struct FileCagraBuild {
 };
 
 #ifdef FAISSR_CAGRA_OWNER_2606
-void install_owner_graph(FileCagraIndex& index);
+void install_owner_graph(FileCagraIndex& index, int rounds);
 #endif
 
 FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
     faissr::CagraLimits limit, int width, int queue, int nn_descent_niter,
     int graph_degree, int intermediate_degree,
     const std::function<void(int, int, float*)>& read, bool check_interrupt,
-    bool external = false, bool reuse = false, bool mirror = false) {
+    bool external = false, bool reuse = false, bool mirror = false,
+    FileCagraOwner prepared = {}) {
   using Clock = std::chrono::steady_clock;
   if (graph_degree < 1 || graph_degree > intermediate_degree ||
       n <= intermediate_degree || p < 1 || k < 1 || k >= n ||
@@ -1268,15 +1275,22 @@ FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
   cuda_check(cudaGetDevice(&device), "cudaGetDevice");
   std::size_t available = 0, total = 0;
   cuda_check(cudaMemGetInfo(&available, &total), "cudaMemGetInfo");
-  if (device_bytes > available) {
+  const bool staged = bool(prepared);
+  if (staged && (!reuse || !mirror || prepared->device != device ||
+      prepared->n != n || prepared->p != p || prepared->k != k ||
+      prepared->capacity != batch))
+    throw std::logic_error("Invalid CAGRA initial upload");
+  // Only credit the data array already owned by this exact device.
+  if (device_bytes > available + (staged ? 4. * n * p : 0.)) {
     throw std::runtime_error("File-backed CUDA CAGRA index estimate exceeds free device memory");
   }
 
-  FileCagraOwner handle(new FileCagraIndex(n, p, k, batch, device));
+  FileCagraOwner handle = std::move(prepared);
+  if (!staged) handle.reset(new FileCagraIndex(n, p, k, batch, device));
   handle->memory_limit = limit.device;
   handle->device_bytes_estimate = capacity.device_bytes;
   const auto load_start = Clock::now();
-  {
+  if (!staged) {
     std::vector<float> staging(static_cast<std::size_t>(batch) * p);
     auto* device_data = static_cast<float*>(handle->dataset.get());
     for (int first = 0; first < n;) {
@@ -1292,7 +1306,7 @@ FileCagraBuild build_file_cagra(int n, int p, int k, int batch,
   const auto build_start = Clock::now();
 #ifdef FAISSR_CAGRA_OWNER_2606
   if (reuse) {
-    install_owner_graph(*handle);
+    install_owner_graph(*handle, nn_descent_niter);
     if (!mirror) std::vector<uint32_t>().swap(handle->owner_pruned);
   } else
 #endif
@@ -1366,8 +1380,8 @@ void validate_cagra_batch(const FileCagraIndex& index, int first, int count) {
   validate_cagra_device(index);
 }
 
-faissr::CagraBatch search_file_cagra_index(FileCagraIndex& index,
-    float* query_data, int count, faissr::CagraBatch batch = {}) {
+void search_device_cagra_index(FileCagraIndex& index,
+    float* query_data, int count) {
   int64_t query_shape[] = {count, index.p};
   const int search_k = index.k + 1;
   int64_t output_shape[] = {count, search_k};
@@ -1383,6 +1397,12 @@ faissr::CagraBatch search_file_cagra_index(FileCagraIndex& index,
     index.index.get(), &queries, &labels, &distances, no_filter()),
     "cuvsCagraSearch(batched)");
   cuda_sync("cuvsCagraSearch(batched) synchronize");
+}
+
+faissr::CagraBatch search_file_cagra_index(FileCagraIndex& index,
+    float* query_data, int count, faissr::CagraBatch batch = {}) {
+  search_device_cagra_index(index, query_data, count);
+  const int search_k = index.k + 1;
   const std::size_t elements = static_cast<std::size_t>(count) * search_k;
   batch.ids.resize(elements);
   batch.distances.resize(elements);
@@ -1580,7 +1600,8 @@ static List build_cagra_group(int n, int p, int k, int batch,
     int graph_degree, int intermediate_degree,
     const std::vector<int>& devices, int merge_workers, int build_workers,
     const std::function<void(std::size_t, int, int, float*)>& read,
-    bool reuse, bool mirror = false) {
+    bool reuse, bool mirror = false,
+    std::vector<FileCagraOwner>* prepared = nullptr, bool fuse = false) {
   using Clock = std::chrono::steady_clock;
   int visible = 0;
   cuda_check(cudaGetDeviceCount(&visible), "cudaGetDeviceCount");
@@ -1630,7 +1651,13 @@ static List build_cagra_group(int n, int p, int k, int batch,
   Rcpp::IntegerVector shard_rows(count);
   double build_time = 0, upload_time = 0, wave_build = 0, wave_upload = 0;
   int waves = 0;
-  const int nn_descent_niter = nn_descent ? cagra_nn_descent_iterations() : 0;
+  if (fuse && (!reuse || !nn_descent || k != 30 || count != 2))
+    throw std::logic_error("Invalid fused CAGRA build");
+  const int nn_descent_niter = fuse ? 8 :
+    nn_descent ? cagra_nn_descent_iterations() : 0;
+  if (prepared && (!reuse || !mirror || count != 2 ||
+      prepared->size() != 8 || !(*prepared)[0] || !(*prepared)[1]))
+    throw std::logic_error("Missing preloaded CAGRA builders");
   const auto started = Clock::now();
   faissr::build_cagra_shards(count, build_workers,
     [&](int rank, int team) {
@@ -1641,7 +1668,8 @@ static List build_cagra_group(int n, int p, int k, int batch,
         nn_descent_niter, graph_degree, intermediate_degree,
         [&](int first, int rows, float* out) {
           read(rank, shard.first + first, rows, out);
-        }, false, true, reuse, mirror);
+        }, false, true, reuse, mirror,
+        prepared ? std::move(prepared->at(rank)) : FileCagraOwner{});
     },
     [&](int rank, std::future<FileCagraBuild>& future, bool last) {
       auto task = take_cagra_result(future);
@@ -2075,23 +2103,32 @@ void upload_owner_graph(FileCagraIndex& h,
   cuda_sync("Import CAGRA owner graph");
 }
 
-void install_owner_graph(FileCagraIndex& h) {
+void install_owner_graph(FileCagraIndex& h, int rounds) {
   faissr::build_owner_graph(static_cast<float*>(h.dataset.get()),
-    h.n, h.p, h.owner_ids, h.owner_pruned);
+    h.n, h.p, h.owner_ids, h.owner_pruned, h.owner_timing, rounds);
+  const auto start = CagraClock::now();
   upload_owner_graph(h, h.owner_pruned);
+  h.owner_timing.upload = cagra_elapsed(start);
 }
 
 void rank_local(FileCagraIndex& h, const std::vector<uint32_t>& ids_host,
-    int first, int rows, faissr::CagraBatch& b) {
+    int first, int rows, faissr::CagraBatch& b, bool fuse,
+    std::size_t queue = faissr::owner_local_queue) {
   if (rows < 1 || rows > h.capacity || first < 0 || first > h.n - rows ||
       ids_host.size() != 64ULL*h.n)
     throw std::runtime_error("Invalid CAGRA owner tile");
+  if (fuse) {
+    auto* query = static_cast<float*>(h.dataset.get()) + std::size_t(first) * h.p;
+    faissr::OwnerLocalQueue local_queue(*h.search.get(),queue);
+    search_device_cagra_index(h, query, rows);
+  }
   auto ids = static_cast<uint32_t*>(h.owner_tile.get());
   cuda_check(cudaMemcpy(ids, ids_host.data() + 64ULL*first, 256ULL*rows,
     cudaMemcpyHostToDevice), "Transfer NN-descent owner candidates");
   cuda_check(faissr::rank_owner_graph(static_cast<float*>(h.dataset.get()),
     ids, first, rows, h.n, h.p, static_cast<int64_t*>(h.labels.get()),
-    static_cast<float*>(h.distances.get())), "Rank NN-descent owner candidates");
+    static_cast<float*>(h.distances.get()), fuse),
+    "Rank NN-descent owner candidates");
   cuda_sync("Rank NN-descent owner candidates");
   b.ids.resize(31ULL*rows);
   b.distances.resize(b.ids.size());
@@ -2112,26 +2149,98 @@ void rank_local(FileCagraIndex& h, const std::vector<uint32_t>& ids_host,
 
 // Reuse the exact pruned graph from each builder. Host input and graph
 // are already available, so a system without peer access needs no device
-// readback or extra full-sized host copy. One staging tile per uploader.
+// readback or extra full-sized host copy. Read row-major data directly
+// when streaming six replicas. Other layouts use bounded host tiles.
+struct CagraInitialOwners {
+  std::vector<FileCagraOwner> devices;
+  std::array<double, 8> first{}, last{}, bytes{};
+  double elapsed = 0.;
+};
+
+void stage_owner_features(CagraInitialOwners& staged,
+    const ResidentCagraSource& source, const std::vector<int>& devices,
+    const faissr::CagraWork& work, const faissr::CagraPlan& plan) {
+  const auto started = CagraClock::now();
+  if (devices.size() != 8 || plan.groups != 4 || plan.shards != 2 ||
+      source.row_major || source.n != work.n || source.p != work.p ||
+      (!source.float_data && !source.double_data) || work.assembly_workers < 8 ||
+      !(plan.device <= work.device_budget && plan.host <= work.host_budget))
+    throw std::logic_error("Invalid CAGRA initial upload plan");
+  staged.devices.resize(8);
+  const int p = work.p;
+  faissr::initial_owner_upload(work.n, p, work.batch,
+    [&](int first, int count, float* dst) {
+      if (source.double_data)
+        faissr::pack_mirror_rows(source.double_data, dst, work.n, p, first, count);
+      else
+        faissr::pack_mirror_rows(source.float_data, dst, work.n, p, first, count);
+      if (!finite_float32_payload(dst, std::size_t(count) * p))
+        throw std::runtime_error("Resident CUDA CAGRA requires finite input");
+    }, [&](int rank, int first, int count, const float* tile) {
+      auto& h = staged.devices[rank];
+      if (!first) {
+        staged.first[rank] = cagra_elapsed(started);
+        const int gpu = devices[rank];
+        cuda_check(cudaSetDevice(gpu), "Select CAGRA initial upload device");
+        std::size_t available = 0, total = 0;
+        cuda_check(cudaMemGetInfo(&available, &total), "CAGRA staging memory");
+        if (!(plan.device <= available))
+          throw std::runtime_error("CAGRA initial upload exceeds available VRAM");
+        const int rows = work.n / 2 + (rank % 2 ? 0 : work.n % 2);
+        h.reset(new FileCagraIndex(rows, p, work.k, work.batch, gpu));
+      }
+      const auto bytes = std::size_t(count) * p * sizeof(float);
+      auto* out = static_cast<float*>(h->dataset.get());
+      cuda_check(cudaMemcpy(out + std::size_t(first) * p, tile, bytes,
+        cudaMemcpyHostToDevice), "Upload shared CAGRA features");
+      staged.bytes[rank] += bytes;
+      if (first + count == h->n) {
+        cuda_sync("Finish shared CAGRA feature upload");
+        staged.last[rank] = cagra_elapsed(started);
+      }
+    }, [](std::future<int>& job) { take_cagra_result(job); });
+  staged.elapsed = cagra_elapsed(started);
+  for (int rank = 0; rank < 8; ++rank) {
+    const auto& h = staged.devices[rank];
+    if (!h || staged.bytes[rank] != 4. * h->n * p)
+      throw std::logic_error("Partial CAGRA initial upload");
+  }
+}
+
 FileCagraOwner mirror_owner(const FileCagraIndex& origin, int device,
-    const ResidentCagraSource& source, int base) {
+    const ResidentCagraSource& source, int base, bool direct,
+    FileCagraOwner dst = {}) {
   cuda_check(cudaSetDevice(device), "Select CAGRA mirror GPU");
   std::size_t available = 0, total = 0;
   cuda_check(cudaMemGetInfo(&available, &total), "CAGRA mirror memory");
   const double need = origin.device_bytes_estimate +
     4. * origin.capacity * origin.p;
-  if (need > available || need > origin.memory_limit)
+  const bool staged = bool(dst);
+  if (staged && (dst->device != device || dst->n != origin.n ||
+      dst->p != origin.p || dst->k != origin.k ||
+      dst->capacity != origin.capacity))
+    throw std::logic_error("Invalid preloaded CAGRA mirror");
+  if (need > available + (staged ? 4. * origin.n * origin.p : 0.) ||
+      need > origin.memory_limit)
     throw std::runtime_error("CAGRA mirror exceeds available VRAM");
-  FileCagraOwner dst(new FileCagraIndex(origin.n, origin.p, origin.k,
+  if (!staged) dst.reset(new FileCagraIndex(origin.n, origin.p, origin.k,
     origin.capacity, device));
-  std::vector<float> tile(std::size_t(origin.capacity) * origin.p);
-  for (int first = 0; first < origin.n;) {
+  std::vector<float> tile(staged || direct ? 0 :
+                          std::size_t(origin.capacity) * origin.p);
+  for (int first = 0; !staged && first < origin.n;) {
     const int count = std::min(origin.capacity, origin.n - first);
-    source.pack(base + first, count, tile.data());
-    auto* data = static_cast<float*>(dst->dataset.get());
-    cuda_check(cudaMemcpy(data + std::size_t(first) * origin.p, tile.data(),
-      std::size_t(count) * origin.p * sizeof(float), cudaMemcpyHostToDevice),
-      "Upload CAGRA mirror features");
+    const auto upload = [&](const float* src) {
+      auto* data = static_cast<float*>(dst->dataset.get());
+      cuda_check(cudaMemcpy(data + std::size_t(first) * origin.p, src,
+        std::size_t(count) * origin.p * sizeof(float), cudaMemcpyHostToDevice),
+        "Upload CAGRA mirror features");
+    };
+    if (direct) {
+      upload(source.float_data + std::size_t(base + first) * origin.p);
+    } else {
+      source.pack(base + first, count, tile.data());
+      upload(tile.data());
+    }
     first += count;
   }
   upload_owner_graph(*dst, origin.owner_pruned);
@@ -2143,33 +2252,37 @@ FileCagraOwner mirror_owner(const FileCagraIndex& origin, int device,
 }
 
 // The two builders keep the only unpruned IDs. No replica shares mutable
-// CUDA buffers, handles, staging or launch state with another rank.
+// CUDA buffers, handles or launch state. Shared host tiles are read-only.
 void replicate_owner_pairs(FileCagraMultiIndex& index,
     const ResidentCagraSource& source, const std::vector<int>& devices,
-    const std::vector<double>& free, const faissr::CagraPlan& plan, List& out) {
+    const std::vector<double>& free, const faissr::CagraPlan& plan,
+    int workers, List& out, CagraInitialOwners* staged = nullptr) {
   const auto started = CagraClock::now();
   const int count = static_cast<int>(devices.size());
-  if (count != 4 || plan.groups != 2 || index.builds.size() != 2)
+  if ((count != 4 && count != 8) || count != 2 * plan.groups ||
+      index.builds.size() != 2 || index.shards.size() != 2 ||
+      workers < 1 || (source.row_major && !source.float_data))
     throw std::logic_error("Inconsistent CAGRA mirror count");
   std::vector<FileCagraOwner> copies(count);
   std::vector<double> payload(count), duration(count), memory(count);
   std::vector<int> rows(count);
-  std::vector<std::future<int>> uploads;
-  for (int g = 1; g < plan.groups; ++g) {
-    uploads.push_back(std::async(std::launch::async, [&, g] {
-      for (int side = 0; side < 2; ++side) {
-        const int rank = 2 * g + side;
-        const auto& parent = *index.builds[side].index;
-        const auto then = CagraClock::now();
-        copies[rank] = mirror_owner(parent, devices[rank], source,
-          index.shards[side].first);
-        duration[rank] = cagra_elapsed(then);
-        payload[rank] = 4. * parent.n * (parent.p + 32.);
-      }
-      return g;
-    }));
-  }
-  for (auto& task : uploads) take_cagra_result(task);
+  std::vector<double> offsets(count);
+  const bool direct = count == 8 && source.row_major;
+  const auto send = [&](int rank) {
+    const int side = rank % 2;
+    const auto& parent = *index.builds[side].index;
+    if (staged && !staged->devices.at(rank))
+      throw std::logic_error("Missing preloaded CAGRA mirror");
+    const auto then = CagraClock::now();
+    offsets[rank] = std::chrono::duration<double>(then - started).count();
+    copies[rank] = mirror_owner(parent, devices[rank], source,
+      index.shards[side].first, direct,
+      staged ? std::move(staged->devices.at(rank)) : FileCagraOwner{});
+    duration[rank] = cagra_elapsed(then);
+    payload[rank] = 4. * parent.n * (parent.p + 32.);
+  };
+  const auto join = [](std::future<int>& job) { take_cagra_result(job); };
+  const int lanes = faissr::owner_uploads(count, workers, send, join);
   double bytes = 0.;
   for (int rank = 0; rank < count; ++rank) {
     if (rank >= 2) {
@@ -2198,15 +2311,76 @@ void replicate_owner_pairs(FileCagraMultiIndex& index,
   List build = out["build_timing"];
   build["device_replication_seconds"] = duration;
   build["device_replication_bytes"] = payload;
+  if (count == 8) {
+    build["replication_pack_layout"] = staged ? "initial_shared" :
+      direct ? "direct" : "private";
+    const int tiles = staged || direct ? 0 : lanes;
+    if (staged) {
+      const auto& x = *staged;
+      build["initial_staging_bytes"] = 16. * index.batch * source.p;
+      build["initial_upload_workers"] = 8;
+      build["initial_upload_seconds"] = x.elapsed;
+      build["device_upload_seconds"] = Rcpp::NumericVector::create(
+        x.last[0] - x.first[0], x.last[1] - x.first[1]);
+      build["initial_upload_bytes"] = x.bytes;
+      build["initial_upload_first_seconds"] = x.first;
+      build["initial_upload_last_seconds"] = x.last;
+      build["replication_seconds_scope"] = "pruned_graph_only";
+      build["replication_bytes_scope"] = "mirror_features_and_pruned_graph";
+      build["post_build_graph_bytes"] = 3. * source.n * 32 * sizeof(uint32_t);
+      for (const auto* name : {"build_and_upload_seconds",
+                                "source_read_and_upload_seconds"})
+        out[name] = Rcpp::as<double>(out[name]) + x.elapsed;
+    }
+    build["replication_staging_bytes"] = 4. * index.batch * source.p * tiles;
+    build["replication_cpu_workers"] = lanes;
+    build["replication_pack_workers"] = 0;
+    build["replication_total_workers"] = lanes;
+    build["device_replication_start_seconds"] = offsets;
+  }
+  // Record both builders on four and eight cards under the same boundaries.
+  {
+    const auto pair = [&](double faissr::OwnerBuildTiming::*field) {
+      return Rcpp::NumericVector::create(
+        index.builds[0].index->owner_timing.*field,
+        index.builds[1].index->owner_timing.*field);
+    };
+    using T = faissr::OwnerBuildTiming;
+    build["device_nn_descent_seconds"] = pair(&T::descent);
+    build["device_prune_prepare_seconds"] = pair(&T::prepare);
+    build["device_cagra_prune_seconds"] = pair(&T::prune);
+    build["device_pruned_upload_seconds"] = pair(&T::upload);
+  }
   build["builder_devices"] = Rcpp::IntegerVector::create(devices[0], devices[1]);
   out["build_timing"] = build;
 }
 
 // Decide once on the calling thread, after constructing every replica.
+// Decide construction effort before starting any index. A mixed group,
+// non-float input or changed cuVS defaults must retain the original build.
+bool owner_short_walk_available(const ResidentCagraSource& source,
+    const std::vector<int>& devices, const faissr::CagraWork& work) {
+  if (!source.float_data || work.batch != 4096) return false;
+  CagraSearchParams defaults;
+  const auto* params = defaults.get();
+  for (int device : devices) {
+    int major = 0, minor = 0;
+    cuda_check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor,
+      device), "CAGRA compute capability major");
+    cuda_check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor,
+      device), "CAGRA compute capability minor");
+    if (!faissr::owner_remote_profile(work.p, work.k, work.batch, work.niter,
+          major, minor, params->algo == SINGLE_CTA, work.width, work.queue,
+          params->num_random_samplings, params->team_size, params->thread_block_size))
+      return false;
+  }
+  return true;
+}
+
 // Mixing launch profiles across query ranges could make search results
 // depend on the number of pairs, even on a single fixed index.
 bool owner_remote_blocks(const FileCagraMultiIndex& index,
-                         const ResidentCagraSource& source, int iterations) {
+                         const ResidentCagraSource& source, int iterations, bool fuse) {
   const char* effort = std::getenv("FAISSR_CUVS_CAGRA_NN_DESCENT_NITER");
   if (!source.float_data || index.batch != 4096 || (effort && *effort))
     return false;
@@ -2226,19 +2400,47 @@ bool owner_remote_blocks(const FileCagraMultiIndex& index,
     if (!faissr::owner_remote_profile(h.p, h.k, h.capacity,
         iterations, major, minor, s->algo == SINGLE_CTA,
         s->search_width, s->itopk_size, s->num_random_samplings,
-        s->team_size, s->thread_block_size)) return false;
+        s->team_size, s->thread_block_size, fuse)) return false;
   }
   return true;
+}
+
+// A pilot and a full pass must use the identical kernels and restored
+// cuVS parameters. Each worker exclusively owns its search object.
+static void owner_walk(FileCagraMultiIndex& index,FileCagraIndex& h,
+    int side,int q,int first,int rows,const float* input,faissr::CagraBatch& b,
+    faissr::owner_pilot::Width width,double& done) {
+  cuda_check(cudaSetDevice(h.device),"Select CAGRA owner device");
+  auto* params=h.search.get();
+  if(params->thread_block_size!=0)
+    throw std::logic_error("Unexpected CAGRA owner thread policy");
+  struct Reset {
+    decltype(params) ptr;
+    ~Reset(){ptr->thread_block_size=0;}
+  } reset{params};
+  params->thread_block_size=faissr::owner_remote_threads(rows);
+  if(side==q) {
+    rank_local(h,index.builds[side].index->owner_ids,first,rows,b,true,width.local);
+  } else {
+    faissr::paired_remote_call(*params,width.remote,rows,done,[&] {
+      b=search_external_cagra(h,input,rows,std::move(b));
+    });
+  }
 }
 
 template<class Write>
 CagraSearchTiming paired_search(FileCagraMultiIndex& index,
     const ResidentCagraSource& source, bool overlap, Write write, List& proof,
-    double planned_bytes, int iterations) {
+    double planned_bytes, int iterations, bool fuse = false,
+    faissr::owner_pilot::Width width = {}) {
   const int ranks = static_cast<int>(index.builds.size());
   const int groups = ranks / 2;
-  const bool use_blocks = owner_remote_blocks(index, source, iterations);
-  std::vector<double> block_rows(ranks, 0.);
+  const bool use_blocks = owner_remote_blocks(index, source, iterations, fuse);
+  if (fuse && !use_blocks)
+    throw std::logic_error("CAGRA search parameters changed after owner build");
+  const auto remote_queue = width.remote;
+  std::vector<double> completed(ranks, 0.);
+  std::vector<double> block_rows(ranks, 0.), local_tuned(ranks, 0.);
   const auto run = [&](int g, const auto& poll) {
     std::array<std::vector<float>, 2> staging;
     std::array<const float*, 2> input{};
@@ -2253,23 +2455,32 @@ CagraSearchTiming paired_search(FileCagraMultiIndex& index,
         }
       }, [&](int side, int q, int first, int count, faissr::CagraBatch& b) {
         auto& shard = *index.builds[2*g + side].index;
-        cuda_check(cudaSetDevice(shard.device), "Select CAGRA owner device");
-        if (side == q) {
-          const auto& ids = index.builds[side].index->owner_ids;
-          rank_local(shard, ids, first, count, b);
+        if (fuse) {
+          owner_walk(index,shard,side,q,first,count,input[q],b,width,completed[2*g+side]);
+          if (faissr::owner_remote_threads(count))
+            (side==q ? local_tuned : block_rows)[2*g+side]+=count;
         } else {
-          // Each paired worker owns a distinct cuVS parameter object.
-          if (use_blocks) {
-            const int threads = faissr::owner_remote_threads(count);
-            shard.search.get()->thread_block_size = threads;
-            if (threads) block_rows[2*g + side] += count;
+          cuda_check(cudaSetDevice(shard.device),"Select CAGRA owner device");
+          if (side==q) {
+            rank_local(shard,index.builds[side].index->owner_ids,first,count,b,false);
+          } else {
+            if (use_blocks) {
+              const int threads=faissr::owner_remote_threads(count);
+              shard.search.get()->thread_block_size=threads;
+              if (threads) block_rows[2*g+side]+=count;
+            }
+            b=search_external_cagra(shard,input[q],count,std::move(b));
           }
-          b = search_external_cagra(shard, input[q], count, std::move(b));
         }
       }, write, poll, groups, g);
   };
   const auto result = faissr::owner_teams(groups, run,
     [] { Rcpp::checkUserInterrupt(); });
+  // A final full batch may have selected 256 threads. Reset the original
+  // launch policy before a possible second search of the same index.
+  if(use_blocks)
+    for (auto& part : index.builds)
+      part.index->search.get()->thread_block_size=0;
   CagraSearchTiming timing(ranks);
   timing.rows = source.n;
   timing.merge_workers = 0;
@@ -2312,6 +2523,25 @@ CagraSearchTiming paired_search(FileCagraMultiIndex& index,
   proof = timing.receipt();
   proof["device_query_rows"] = rows;
   proof["device_cagra_search_rows"] = remote;
+  if (fuse) {
+    proof["device_cagra_search_rows_scope"] = "remote_only";
+    proof["device_local_cagra_rows"] = local;
+    proof["owner_local_search_queue"] = width.local;
+    for (int i = 0; i < ranks; ++i) {
+      if (completed[i] != remote[i] ||
+          index.builds[i].index->search.get()->itopk_size != faissr::owner_initial_queue)
+        throw std::logic_error("CAGRA owner remote queue or row coverage mismatch");
+    }
+    proof["owner_initial_search_queue"] = static_cast<int>(faissr::owner_initial_queue);
+    proof["owner_remote_search_queue"] = static_cast<int>(remote_queue);
+    proof["owner_remote_queue_policy"] = "merged_block_pilot_v2";
+    proof["device_owner_remote_queue_rows"] = completed;
+    proof["owner_search_queue_restored"] = true;
+    proof["device_all_cagra_rows"] = rows;
+    proof["device_local_tuned_rows"] = local_tuned;
+    proof["owner_selection"] = "nn64_union_local_cagra31";
+    proof["owner_seconds_scope"] = "local_walk_and_joint_rerank";
+  }
   proof["device_owner_rerank_rows"] = local;
   proof["owner_remote_full_batch_threads"] = use_blocks ?
     faissr::owner_remote_threads(index.batch) : 0;
@@ -2395,6 +2625,282 @@ struct CagraDeviceGuard {
   CagraDeviceGuard() { cuda_check(cudaGetDevice(&previous), "cudaGetDevice"); }
   ~CagraDeviceGuard() { cudaSetDevice(previous); }
 };
+
+#ifdef FAISSR_CAGRA_OWNER_2606
+// Scan only the two original owners, even if the tile was searched against
+// replicas. Their disjoint rank counts cover every reference exactly once.
+static void scan_owner_keys(const FileCagraMultiIndex& group,
+    const ResidentCagraSource& src, const faissr::merged_check::Audit& a,
+    int k, faissr::merged_check::Hist (&hist)[2]) {
+  namespace guard = faissr::merged_check;
+  int first=0;
+  for(int side=0;side<2;++side) {
+    const auto& h=*group.builds.at(side).index;
+    if(h.p!=src.p || h.n<=0 || h.n>src.n-first ||
+       group.shards.at(side).first!=first || group.shards[side].rows!=h.n ||
+       h.capacity!=4096 || !h.dataset.get() || !h.owner_tile.get())
+      throw std::logic_error("Incomplete reference in merged CAGRA check");
+    // The synchronous tile has finished, or all search teams have joined.
+    // Reuse the 64*4096-ID upload buffer for the smaller exact rank scan.
+    static_assert(sizeof(guard::Audit)+sizeof(guard::Hist) <= 64*4096*4);
+    cuda_check(cudaSetDevice(h.device),"Select CAGRA reference owner");
+    guard::scan(static_cast<const float*>(h.dataset.get()),first,h.n,h.p,
+                k,a,hist[side],h.owner_tile.get());
+    if(hist[side].bad) throw std::runtime_error("Invalid CAGRA exact scan");
+    first+=h.n;
+  }
+  if(first!=src.n) throw std::logic_error("Partial CAGRA reference");
+}
+
+static std::mt19937_64 owner_draws() {
+  Rcpp::RNGScope rng;
+  const auto fresh=[] { return static_cast<unsigned>(R_unif_index(1073741824.)); };
+  std::seed_seq seed{fresh(),fresh(),fresh(),fresh()};
+  return std::mt19937_64(seed);
+}
+
+struct OwnerPlan {
+  faissr::owner_pilot::Width chosen;
+  List arms;
+  std::vector<int> first, rows, sampled, group;
+  double bytes=0., seconds=0.;
+  List receipt() const {
+    return List::create(Rcpp::Named("block_first")=first,
+      Rcpp::Named("block_rows")=rows, Rcpp::Named("block_groups")=group,
+      Rcpp::Named("sampled_rows")=sampled, Rcpp::Named("arms")=arms,
+      Rcpp::Named("seconds")=seconds,Rcpp::Named("explicit_transfer_bytes")=bytes,
+      Rcpp::Named("scope")="clustered_selection_only",
+      Rcpp::Named("receipt_version")=1);
+  }
+};
+
+// Run real query tiles with the same local reranking, remote search, batch
+// geometry and replica assignment as the subsequent full search. Overwrite
+// only their ID slots here. The full fit replaces all output slots.
+static OwnerPlan plan_owner_search(FileCagraMultiIndex& index,
+    const ResidentCagraSource& src, int* ids, int workers, double target,
+    bool strongest_only=false) {
+  namespace pilot=faissr::owner_pilot;
+  namespace guard=faissr::merged_check;
+  CagraDeviceGuard restore;
+  const auto started=CagraClock::now();
+  const int ranks=int(index.builds.size()), cut=src.n-src.n/2;
+  if((ranks!=2 && ranks!=4 && ranks!=8) || index.shards.size()!=2 ||
+     index.shards[0].first!=0 || index.shards[0].rows!=cut ||
+     index.shards[1].first!=cut || index.shards[1].rows!=src.n-cut ||
+     index.k!=guard::K || !ids || !owner_remote_blocks(index,src,8,true))
+    throw std::logic_error("Invalid CAGRA owner pilot profile");
+  auto gen=owner_draws();
+  const auto tiles=pilot::blocks(src.n,ranks/2,index.batch,gen);
+  OwnerPlan result;
+  // A small problem gets one conservative search and the same final check.
+  if(tiles.empty()) {
+    result.seconds=cagra_elapsed(started);
+    return result;
+  }
+  const int threads=std::min(guard::B,faissr::CagraBuildTeam::available(workers));
+  auto width=pilot::Width::initial(strongest_only);
+  std::vector<float> staging;
+  std::vector<faissr::CagraBatch> pair(2);
+  std::vector<faissr::CagraSearchWorker> lanes(ranks);
+  int queries=0;
+  for(const auto& t:tiles) {
+    result.first.push_back(t.first+1);
+    result.group.push_back(t.group+1);
+    result.rows.push_back(t.rows);
+    for(int q:t.draw) result.sampled.push_back(q+1);
+    queries+=t.rows;
+  }
+  const double bytes=faissr::owner_search_bytes(src.p,queries,queries).total() +
+    2.*tiles.size()*(sizeof(guard::Audit)+sizeof(guard::Hist));
+  for(;;) {
+    const auto then=CagraClock::now();
+    pilot::Summary stats;
+    // Retain bounded per-row evidence for independent replay of the log
+    // margin and owner selection. Fold totals alone lose this information.
+    std::vector<int> hits, miss_lo, miss_hi;
+    hits.reserve(tiles.size()*guard::B);
+    miss_lo.reserve(tiles.size()*guard::B);
+    miss_hi.reserve(tiles.size()*guard::B);
+    for(const auto& t:tiles) {
+      Rcpp::checkUserInterrupt();
+      const float* input;
+      if(src.row_major) input=src.float_data+std::size_t(t.first)*src.p;
+      else {
+        staging.resize(std::size_t(t.rows)*src.p);
+        src.pack(t.first,t.rows,staging.data());
+        input=staging.data();
+      }
+      pilot::search_pair(lanes,t.group,[&](int side,int rank) {
+        auto& h=*index.builds.at(rank).index;
+        double done=0.;
+        try {
+          owner_walk(index,h,side,t.side,t.first-index.shards[t.side].first,
+                     t.rows,input,pair[side],width,done);
+        } catch(const std::exception& ex) {
+          throw std::runtime_error("CAGRA pilot device " + std::to_string(h.device) +
+            (side==t.side ? " local" : " remote") +
+            ", rows " + std::to_string(t.rows) +
+            ", queue " + std::to_string(side==t.side ? width.local : width.remote) +
+            ", block " + std::to_string(faissr::owner_remote_threads(t.rows)) +
+            ": " + ex.what());
+        }
+        if(done!=(side==t.side ? 0 : t.rows) ||
+           pair[side].ids.size()!=31ULL*t.rows ||
+           pair[side].distances.size()!=pair[side].ids.size())
+          throw std::logic_error("Incomplete CAGRA pilot tile");
+      });
+      faissr::merge_cagra_rows(nullptr,pair,index.shards,t.first,t.rows,
+        guard::K,src.n,t.first,[&](std::size_t slot,int id,float){ids[slot]=id;});
+      guard::Audit a{};
+      int z=0;
+      auto draw=[&]{return t.draw.at(z++);};
+      guard::prepare(a,src,ids,guard::K,threads,draw);
+      guard::Hist h[2]{};
+      scan_owner_keys(index,src,a,guard::K,h);
+      for(int r=0;r<guard::B;r++) {
+        const auto v=pilot::split(a,h[0],h[1],r,src.n,cut);
+        stats.add(v);
+        hits.push_back(v.hits);
+        miss_lo.push_back(v.local_miss_min);
+        miss_hi.push_back(v.local_miss_max);
+      }
+    }
+    const bool ready=stats.ready(target);
+    const double mean=double(stats.hits[0]+stats.hits[1])/(stats.rows*guard::K);
+    result.bytes+=bytes;
+    result.arms.push_back(List::create(
+      Rcpp::Named("local_queue")=width.local,Rcpp::Named("remote_queue")=width.remote,
+      Rcpp::Named("queries_per_owner_role")=queries,
+      Rcpp::Named("rows")=stats.rows,Rcpp::Named("mean_recall")=mean,
+      Rcpp::Named("row_hits")=hits,
+      Rcpp::Named("row_local_min")=miss_lo,Rcpp::Named("row_local_max")=miss_hi,
+      Rcpp::Named("fold_hits")=Rcpp::IntegerVector::create(stats.hits[0],stats.hits[1]),
+      Rcpp::Named("local_misses")=Rcpp::IntegerVector::create(stats.local_min,stats.local_max),
+      Rcpp::Named("remote_misses")=Rcpp::IntegerVector::create(stats.remote_min,stats.remote_max),
+      Rcpp::Named("zero_hits")=stats.zero,Rcpp::Named("ready")=ready,
+      Rcpp::Named("explicit_transfer_bytes")=bytes,Rcpp::Named("seconds")=cagra_elapsed(then)));
+    if(ready) break;
+    if(width.strongest())
+      Rcpp::stop("CAGRA merged pilot failed at maximum effort (mean %.6f, target %.6f, %d rows, %d settings). Review index construction before full search.",
+                 mean,target,stats.rows,int(result.arms.size()));
+    width=pilot::Width{};
+  }
+  result.chosen=width;
+  result.seconds=cagra_elapsed(started);
+  return result;
+}
+
+// Check the frozen, merged result on both original reference owners. A
+// replica would count the same references twice. This is deliberately
+// outside the construction checks, which never observe the opposite side.
+static faissr::merged_check::Report check_merged_owner_rows(
+    const FileCagraMultiIndex& group,const ResidentCagraSource& src,
+    const int* ids,int k,int workers,double target) {
+  namespace guard=faissr::merged_check;
+  if(group.shards.size()!=2 || group.builds.size()<2)
+    throw std::logic_error("Missing CAGRA owners for merged check");
+  CagraDeviceGuard restore;
+  // Take a fixed number of draws from R on the calling thread after the
+  // graph is frozen. With set.seed(), a given fit can replay the check.
+  // Retain the actual one-based rows as well (stdlib distributions vary).
+  auto gen=owner_draws();
+  std::uniform_int_distribution<int> pick(0,src.n-1);
+  auto draw=[&]{return pick(gen);};
+  const int threads=std::min(guard::B,faissr::CagraBuildTeam::available(workers));
+  guard::Report decision;
+  for(;;) {
+    Rcpp::checkUserInterrupt();
+    guard::Audit a{};
+    guard::prepare(a,src,ids,k,threads,draw);
+    decision.record(a);
+    guard::Hist hist[2]{}, bins{};
+    scan_owner_keys(group,src,a,k,hist);
+    for(int r=0;r<guard::B;++r) for(int j=0;j<k;++j)
+      bins.bins[r][j]=hist[0].bins[r][j]+hist[1].bins[r][j];
+    if(decision.consume(bins,src.n,k,target,faissr::owner_pilot::graph_risk))
+      return decision;
+  }
+}
+
+// Both full attempts, if needed, must pay for a fresh independent merged
+// check on the frozen result. Reject an unverified graph, even on retry.
+template<class Write>
+static CagraSearchTiming checked_owner_search(FileCagraMultiIndex& index,
+    const ResidentCagraSource& source, int* ids, int workers, double target,
+    bool overlap, Write write, List& receipt, List& admission, double per_search) {
+  namespace guard=faissr::merged_check;
+  namespace pilot=faissr::owner_pilot;
+  const OwnerPlan plan=plan_owner_search(index,source,ids,workers,target);
+  OwnerPlan retry_plan;
+  auto width=plan.chosen;
+  CagraSearchTiming timing(index.builds.size());
+  timing.search=plan.seconds;
+  List attempts;
+  double check_bytes=0.;
+  for(int attempt=1;attempt<=2;attempt++) {
+    List one;
+    const auto full=paired_search(index,source,overlap,write,one,per_search,8,true,width);
+    timing.read+=full.read;
+    timing.search+=full.search;
+    timing.merge+=full.merge;
+    timing.overlap+=full.overlap;
+    const auto begin=CagraClock::now();
+    const auto sample=check_merged_owner_rows(index,source,ids,guard::K,workers,target);
+    const double elapsed=cagra_elapsed(begin);
+    timing.search+=elapsed;
+    const auto batches=sample.rows/guard::B;
+    const double up=2.*batches*sizeof(guard::Audit), down=2.*batches*sizeof(guard::Hist);
+    check_bytes+=up+down;
+    const double mean=double(sample.hits)/(sample.rows*guard::K);
+    List report=List::create(
+      Rcpp::Named("rows")=sample.rows, Rcpp::Named("mean_recall")=mean,
+      Rcpp::Named("target")=target, Rcpp::Named("risk")=pilot::graph_risk,
+      Rcpp::Named("accepted")=sample.pass, Rcpp::Named("seconds")=elapsed,
+      Rcpp::Named("query_upload_bytes")=up, Rcpp::Named("rank_download_bytes")=down,
+      Rcpp::Named("stop_reason")=sample.reason(),
+      Rcpp::Named("row_ids")=sample.queries,
+      Rcpp::Named("row_hits")=Rcpp::IntegerVector(
+        sample.row_hits.begin(),sample.row_hits.begin()+sample.rows));
+    one["frozen_graph_check"]=report;
+    attempts.push_back(one);
+    if(sample.pass) {
+      const double pilot_bytes=plan.bytes+retry_plan.bytes;
+      const double bytes=attempt*per_search+check_bytes+pilot_bytes;
+      admission["query_and_result_bytes_per_attempt"]=per_search;
+      admission["query_and_result_bytes_upper_bound"]=bytes;
+      // Do not insert attempts back into the same R object as its last item.
+      receipt=Rcpp::clone(one);
+      receipt["owner_pilot"]=plan.receipt();
+      if(attempt>1) receipt["retry_pilot"]=retry_plan.receipt();
+      receipt["owner_attempts"]=attempts;
+      receipt["returned_graph_check"]="independent_merged_passed";
+      receipt["attempt_scope"]="final_search_only";
+      receipt["all_attempts"]=List::create(
+        Rcpp::Named("searches")=attempt,
+        Rcpp::Named("query_read_seconds")=timing.read,
+        Rcpp::Named("search_seconds_including_check")=timing.search,
+        Rcpp::Named("merge_seconds")=timing.merge,
+        Rcpp::Named("query_and_merge_overlap_seconds")=timing.overlap,
+        Rcpp::Named("search_bytes_including_owner_ids")=attempt*per_search,
+        Rcpp::Named("check_bytes")=check_bytes,
+        Rcpp::Named("pilot_bytes")=pilot_bytes,
+        Rcpp::Named("explicit_transfer_bytes")=bytes);
+      return timing;
+    }
+    if(width.strongest())
+      Rcpp::stop("CAGRA final merged check failed at maximum effort (mean %.6f, target %.6f, %d rows, %d searches). Review index construction.",
+                 mean,target,sample.rows,attempt);
+    Rcpp::checkUserInterrupt();
+    // A failed frozen check is evidence against the chosen search. Before
+    // committing to another complete graph, test the maximum effort too.
+    retry_plan=plan_owner_search(index,source,ids,workers,target,true);
+    timing.search+=retry_plan.seconds;
+    width=retry_plan.chosen;
+  }
+  throw std::logic_error("Unexpected CAGRA retry limit");
+}
+#endif
 
 faissr::CagraHardware resident_cagra_hardware(const std::vector<int>& devices) {
   CagraDeviceGuard guard;
@@ -2812,20 +3318,69 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
     out["distribution_plan"] = admission;
     return out;
   }
+  bool fuse = false;
+#ifdef FAISSR_CAGRA_OWNER_2606
+  const char* effort = std::getenv("FAISSR_CUVS_CAGRA_NN_DESCENT_NITER");
+  bool forced = effort && *effort;
+  for (const auto* key : {"faissR.cuvs_cagra_resident_search",
+       "faissR.cuvs_cagra_profile", "faissR.cuvs_search_width",
+       "faissR.cuvs_itopk_size"})
+    if (Rf_GetOption1(Rf_install(key)) != R_NilValue) forced = true;
+  fuse = faissr::owner_union_trial(reuse, int(devices.size()),
+    work.niter, forced) && owner_short_walk_available(source, devices, work);
+#endif
+  if (fuse) {
+    admission["owner_base_niter"] = work.niter;
+    admission["owner_effective_niter"] = 8;
+    admission["owner_selection"] = "nn64_union_local_cagra31";
+  }
   const bool hybrid = plan.selected == "hybrid";
   const std::vector<int> builders(devices.begin(), devices.begin() + plan.shards);
   merge_workers = plan.workers;
+  std::vector<FileCagraOwner>* prepared = nullptr;
+#ifdef FAISSR_CAGRA_OWNER_2606
+  CagraInitialOwners staged;
+  if (mirrored && devices.size() == 8 && !source.row_major &&
+      faissr::CagraBuildTeam::available(assembly_workers) >= 8) {
+    stage_owner_features(staged, source, devices, work, plan);
+    prepared = &staged.devices;
+  }
+#endif
   List built = build_cagra_group(n, p, k, batch,
     {work.host_budget, reuse ? device_limit : work.host_budget}, width, queue,
     nn_descent, degree, intermediate,
     builders, merge_workers, assembly_workers,
     [&](std::size_t, int first, int count, float* staging) {
       source.read(first, count, staging);
-    }, reuse, mirrored);
+    }, reuse, mirrored, prepared, fuse);
   SEXP pointer = built["pointer"];
   std::unique_ptr<FileCagraMultiIndex> index(&file_cagra_multi_pointer(pointer));
   R_ClearExternalPtr(pointer);
   index->merge_headroom = work.host_budget - plan.host;
+#ifdef FAISSR_CAGRA_OWNER_2606
+  if (fuse) {
+    auto builders = [&](double faissr::OwnerBuildTiming::*field) {
+      return Rcpp::NumericVector::create(
+        index->builds[0].index->owner_timing.*field,
+        index->builds[1].index->owner_timing.*field);
+    };
+    using Timing = faissr::OwnerBuildTiming;
+    List detail = built["build_timing"];
+    detail["builder_probe_seconds"] = builders(&Timing::probe);
+    detail["builder_initial_raw_recall_at_30"] = builders(&Timing::initial);
+    detail["builder_final_raw_recall_at_30"] = builders(&Timing::final);
+    detail["builder_retry_seconds"] = builders(&Timing::retry);
+    detail["builder_probe_rows"] = 64;
+    Rcpp::IntegerVector limits(2);
+    for (int i = 0; i < 2; ++i)
+      limits[i] = index->builds[i].index->owner_timing.retry > 0 ? 20 : 8;
+    detail["builder_final_iteration_limits"] = limits;
+    const int limit = std::max(limits[0], limits[1]);
+    built["nn_descent_niter"] = limit;
+    admission["owner_effective_niter"] = limit;
+    built["build_timing"] = detail;
+  }
+#endif
   built["distribution_plan"] = admission;
   built["host_workspace_required_bytes"] = plan.host;
   // The owner plan already charged both pairs of result banks and staging.
@@ -2834,7 +3389,9 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   std::unique_ptr<FileCagraMultiIndex> second;
 #ifdef FAISSR_CAGRA_OWNER_2606
   if (mirrored) {
-    replicate_owner_pairs(*index, source, devices, free, plan, built);
+    replicate_owner_pairs(*index, source, devices, free, plan,
+      faissr::CagraBuildTeam::available(assembly_workers), built,
+      prepared ? &staged : nullptr);
     for (auto& item : index->builds)
       std::vector<uint32_t>().swap(item.index->owner_pruned);
   }
@@ -2873,15 +3430,19 @@ List cuvs_multi_cagra_self_impl(SEXP data, const std::vector<int>& devices,
   };
   List receipt;
   const auto started = Clock::now();
-  const auto timing =
+  auto timing =
 #ifdef FAISSR_CAGRA_OWNER_2606
-    reuse ? paired_search(*index, source, overlap_merge, write, receipt,
-      plan.query_bytes, work.niter) :
+    reuse && fuse ? checked_owner_search(*index,source,neighbor_data,assembly_workers,
+      target_recall,overlap_merge,write,receipt,admission,plan.query_bytes) :
+    reuse ? paired_search(*index,source,overlap_merge,write,receipt,plan.query_bytes,work.niter) :
 #endif
     hybrid ?
     search_hybrid_cagra(*index, *second, assembly_workers, search_group,
                         receipt) :
     search_group(*index, {0, n}, nullptr);
+#ifdef FAISSR_CAGRA_OWNER_2606
+  if (reuse && fuse) built["distribution_plan"]=admission;
+#endif
   const double total = cagra_elapsed(started);
   second.reset();
   index.reset();

@@ -1,4 +1,5 @@
 #include "../../src/nn_cagra_owner.hpp"
+#include "../../src/nn_cagra_union.hpp"
 #include <cassert>
 #include <climits>
 #include <iostream>
@@ -43,8 +44,15 @@ static void planner() {
     auto w = profile(50000000);
     const auto normal = cagra_distribution_plan("auto", true, w, hw);
     auto checked = normal;
+    if (devices == 2 || devices == 4 || devices == 8) {
+      auto wrong = w;
+      wrong.queue = 256;
+      auto refused = normal;
+      assert(!owner_admit(refused, wrong, true, true, .99));
+      assert(!owner_mirrors(refused, wrong, true, true, .99));
+    }
     const bool ok = owner_mirrors(checked, w, true, true, .99);
-    assert(ok == (devices == 4));
+    assert(ok == (devices == 4 || devices == 8));
     if (!ok) {
       assert(checked.selected == normal.selected &&
              checked.groups == normal.groups && checked.shards == normal.shards &&
@@ -113,7 +121,7 @@ static void large_ids() {
   for (int n : {50000000, 50000001, 1000000000, INT_MAX}) {
     const int left = n/2+n%2;
     std::vector<CagraShard> pieces{{0, left}, {left, n-left}};
-    for (int batch : {1, 193, 4096}) for (int groups : {1,2}) {
+    for (int batch : {1, 193, 4096}) for (int groups : {1,2,4}) {
       std::array<int, 2> next{};
       for (int g=0; g<groups; ++g) for (int side=0; side<2; ++side) {
         const auto q = owner_range(pieces, batch, groups, g, side);
@@ -201,17 +209,101 @@ static void query(int n, int groups, bool overlap, int workers, int batch) {
   }
 }
 
+static void upload_case(int devices, int workers) {
+  const int expected = devices == 4 ? 1 : std::min(6, workers);
+  std::atomic<int> joined{0}, active{0}, arrived{0};
+  std::array<std::atomic<int>,8> sent{};
+  for (auto& target : sent) target.store(0);
+  const auto send = [&](int rank) {
+    assert(rank >= 2 && rank < devices);
+    assert(sent[rank].fetch_add(1) == 0);
+    assert(++active <= expected);
+    const int order = ++arrived;
+    if (order <= expected) {
+      const auto end = std::chrono::steady_clock::now() +
+                       std::chrono::seconds(5);
+      while (arrived < expected && std::chrono::steady_clock::now() < end)
+        std::this_thread::yield();
+      assert(arrived >= expected);
+    }
+    --active;
+  };
+  const int jobs = owner_uploads(devices, workers, send, [&](auto& task) {
+    assert(task.get() == joined++);
+  });
+  assert(active == 0 && jobs == expected && joined == expected);
+  for (int rank = 0; rank < 8; ++rank)
+    assert(sent[rank] == (rank >= 2 && rank < devices ? 1 : 0));
+}
+
+static void check_uploads() {
+  for (int workers : {1, 2, 4, 5, 6, 8, 40}) {
+    upload_case(4, workers);
+    upload_case(8, workers);
+  }
+  for (int devices : {2, 3, 6, 16}) {
+    try {
+      owner_uploads(devices, 8, [](int) { assert(false); },
+                    [](auto&) { assert(false); });
+      assert(false);
+    } catch (const std::invalid_argument&) {}
+  }
+  std::atomic<int> live{0};
+  const auto send = [&](int rank) {
+    ++live;
+    if (rank == 3) {
+      --live;
+      throw std::runtime_error("copy error");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    --live;
+  };
+  try {
+    owner_uploads(8, 6, send, [](auto& task) { task.get(); });
+    assert(false);
+  } catch (const std::runtime_error& e) {
+    assert(std::string(e.what()) == "copy error" && live == 0);
+  }
+}
+
 int main() {
   remote_profile();
+  {
+    struct Params { std::size_t itopk_size; } a{384}, b{384};
+    for (bool fail : {false, true}) {
+      bool threw = false;
+      try {
+        OwnerLocalQueue narrow(a);
+        assert(a.itopk_size == 128 && b.itopk_size == 384);
+        if (fail) throw std::runtime_error("device failure");
+      } catch (const std::runtime_error&) { threw = true; }
+      assert(fail == threw && a.itopk_size == 384 && b.itopk_size == 384);
+    }
+    a.itopk_size = 192;
+    bool rejected = false;
+    try { OwnerLocalQueue disallowed(a); }
+    catch (const std::logic_error&) { rejected = true; }
+    assert(rejected && a.itopk_size == 192);
+    for (int cards : {1, 2, 3, 4, 5, 6, 7, 8}) {
+      assert(owner_union_trial(true, cards, 20, false) ==
+        (cards == 2 || cards == 4 || cards == 8));
+      assert(!owner_union_trial(true, cards, 20, true));
+      assert(!owner_union_trial(false, cards, 20, false));
+      assert(!owner_union_trial(true, cards, 8, false));
+    }
+    assert(owner_remote_profile(96, 30, 4096, 8, 12, 0, true, 4, 384, 1, 0, 0, true));
+    assert(!owner_remote_profile(96, 30, 4096, 8, 9, 0, true, 4, 384, 1, 0, 0, true));
+  }
   planner();
+  check_uploads();
   large_ids();
-  for (int groups : {1,2}) for (bool overlap : {false,true}) {
+  for (int groups : {1,2,4}) for (bool overlap : {false,true}) {
     for (int workers : {1,2}) {
       // Odd split with and without a single-row tail and an exact multiple.
       for (int n : {4096,4097,4157}) query(n,groups,overlap,workers,128);
     }
   }
-  for (int unsupported : {0, 3, 4}) {
+  for (int unsupported : {0, 3, 5}) {
     try {
       owner_teams(unsupported, [](int, const auto&) {
         assert(false);
@@ -221,7 +313,7 @@ int main() {
     } catch (const std::invalid_argument&) {}
   }
   std::atomic<int> live{0};
-  for (bool interrupt : {true, false}) {
+  for (int groups : {2, 4}) for (bool interrupt : {true, false}) {
     const auto task = [&](int g, const auto& poll) {
       struct Guard {
         std::atomic<int>& n;
@@ -236,7 +328,7 @@ int main() {
       return OwnerStats{};
     };
     try {
-      owner_teams(2,task,[&] {
+      owner_teams(groups,task,[&] {
         if (interrupt) throw std::runtime_error("injected interrupt");
       });
       assert(false);
