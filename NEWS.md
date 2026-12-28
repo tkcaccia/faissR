@@ -14,10 +14,16 @@
   Search timings report the requested block size and the number of
   rows processed with that setting on each device.
 
-- For eligible resident four-GPU CUDA self-searches, build two CAGRA
-  indexes and mirror each once. Each pair of GPUs processes a distinct
-  range of queries. The planner checks available memory and transfer size.
-  This requires a client that supports the paired query layout.
+- For eligible resident CUDA self-searches on four or eight GPUs,
+  build two CAGRA indexes. Each pair searches a different range of
+  rows against both indexes. On eight GPUs, stage the features on all
+  devices before building the indexes, then copy the pruned graphs.
+  The planner checks memory and transfer limits.
+
+- In paired CAGRA searches, choose the search effort on a sample of
+  queries. After merging the results, check a fresh sample against the
+  full reference. Report the sample and any retry in search_timing.
+  Reject the graph if the final check fails.
 
 - Speed up duplicate-neighbor repair for resident float32 inputs. A
   conservative distance bound skips distant candidates while keeping
