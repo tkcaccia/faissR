@@ -597,6 +597,14 @@ List cuda_nn_float32_gpu_impl(SEXP data,
   int* d_indices = nullptr;
   float* d_distances = nullptr;
   int max_batch = 0;
+  int device = 0;
+#ifdef FAISSR_HAS_CUDA
+  const cudaError_t selected = cudaGetDevice(&device);
+  if (selected != cudaSuccess) {
+    Rcpp::stop("Cannot identify the current CUDA KNN device: %s",
+               cudaGetErrorString(selected));
+  }
+#endif
   const int status = faissr_cuda_knn_float_gpu(
     data_view.data,
     points_view.data,
@@ -633,7 +641,7 @@ List cuda_nn_float32_gpu_impl(SEXP data,
   handle->distances = d_distances;
   handle->n_points = points_view.nrow;
   handle->k = k;
-  handle->device = 0;
+  handle->device = device;
   List out = make_gpu_knn_result(
     handle,
     metric,

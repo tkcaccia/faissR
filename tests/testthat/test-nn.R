@@ -3063,6 +3063,7 @@ test_that("GPU-resident 2D exact search is cancellation resistant", {
     metric = "euclidean",
     n_threads = 2L
   )
+  selected <- json_get_number(cuda_device_info_json_cpp(), "device")
   resident <- nn_gpu(
     x,
     k = 15L,
@@ -3070,8 +3071,10 @@ test_that("GPU-resident 2D exact search is cancellation resistant", {
     method = "exact",
     metric = "euclidean"
   )
+  expect_equal(resident$device, selected)
   gpu <- gpu_knn_to_host(resident)
 
+  expect_equal(json_get_number(cuda_device_info_json_cpp(), "device"), selected)
   expect_equal(resident$backend_used, "cuda_native_exact_gpu")
   expect_equal(resident$result_residency, "cuda")
   expect_equal(resident$device_to_host_result_copies, 0L)
