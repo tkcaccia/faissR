@@ -10,7 +10,7 @@ test_that("file CAGRA queries an external row view with shard-local IDs", {
     writeBin(c(nrow(reference), ncol(reference)), con, endian = "little")
     writeBin(as.numeric(t(reference)), con, size = 4L, endian = "little")
     close(con)
-    on.exit(unlink(path))
+    on.exit(unlink(path), add = TRUE)
     source <- list(format = "fbin", path = path, nrow = 768L, ncol = 4L)
     shard <- list(format = "view", source = source, first = 50L, nrow = 500L)
     index <- file_cagra_build_cpp(shard, 8L, 16L, 2^30, 4L, 64L,
