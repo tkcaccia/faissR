@@ -4,7 +4,8 @@
 # Rows with a verified duplicate-only neighborhood cannot serve as anchors.
 faissr_duplicate_graph_repairs <- function(
         data, graph_ids, graph_distances, slots,
-        memory_limit = 64 * 1024^2, k = 30L, workers = 1L) {
+        memory_limit = 64 * 1024^2, k = 30L, workers = 1L,
+        devices = NULL, device_limit = 0) {
     if (is.matrix(data) || is_float32_matrix_input(data)) {
         dims <- if (is_float32_matrix_input(data))
             float32_matrix_dims(data, "data") else dim(data)
@@ -13,9 +14,11 @@ faissr_duplicate_graph_repairs <- function(
     }
     result <- duplicate_graph_repairs_cpp(list(source = data, ids = graph_ids,
         distances = graph_distances, slots = slots, k = k,
-        max_bytes = memory_limit, workers = workers))
+        max_bytes = memory_limit, workers = workers,
+        devices = devices, device_limit = device_limit))
     if (isTRUE(result[["insufficient_anchors"]])) stop(errorCondition(
         "Too few distinct anchors outside duplicate-only rows",
-        class = "faissr_duplicate_repair_insufficient_anchors"))
+        class = "faissr_duplicate_repair_insufficient_anchors",
+        search = result))
     result
 }

@@ -69,9 +69,14 @@ test_that("nearby duplicate-only islands cannot anchor each other", {
     expect_equal(result$idx[1L, ], c(69, 70))
     expect_equal(result$idx[35L, ], c(69, 70))
     expect_equal(result$dist[35L, ], c(2.875, 4.875))
-    expect_error(faissr_duplicate_graph_repairs(fixture$data, fixture$ids,
-        fixture$distances, 3L), "Too few distinct anchors",
-        class = "faissr_duplicate_repair_insufficient_anchors")
+    failure <- tryCatch(faissr_duplicate_graph_repairs(fixture$data,
+        fixture$ids, fixture$distances, 3L), error = identity)
+    expect_s3_class(failure, "faissr_duplicate_repair_insufficient_anchors")
+    expect_match(conditionMessage(failure), "Too few distinct anchors")
+    expect_equal(failure$search$groups, 2)
+    expect_equal(failure$search$scanned_zero_rows, 68)
+    expect_identical(failure$search$search_passes, 1L)
+    expect_identical(failure$search$search_backend, "cpu_exact")
 })
 
 test_that("ordinary or wholly repeated inputs cannot yield arbitrary repairs", {
@@ -287,5 +292,66 @@ test_that("float screening preserves exact duplicate anchors near ties", {
         expect_equal(truth$idx[1L, ], c(158, 189, 42))
         for (n in c(1L, 2L, 4L))
             expect_identical(repair(x, n), truth)
+    }
+})
+
+test_that("explicit repair devices and byte limits are validated", {
+    f <- duplicate_repair_fixture()
+    repair <- function(ids = NULL, cap = 0) faissr_duplicate_graph_repairs(
+        f$data, f$ids, f$distances, 1L, devices = ids, device_limit = cap)
+    for (bad in list(integer(), TRUE, NA_real_, -1, 0.5, Inf, 2^31,
+            c(0, 0), 0:16, factor(1), matrix(0), "0"))
+        expect_error(repair(bad), "device")
+    for (bad in list(FALSE, NA_integer_, -1, Inf, 1.5, 2^53, c(1, 2), "0"))
+        expect_error(repair(0L, bad), "device_limit")
+    expect_error(repair(cap = 1), "explicit devices")
+    expect_error(repair(0L), "resident float32|unavailable")
+})
+
+test_that("CUDA repair keeps exact winners and reports actual work", {
+    skip_if_not_installed("float")
+    skip_if_not(cuda_available())
+    f <- duplicate_repair_fixture()
+    x <- float::fl(f$data)
+    repair <- function(slots, ids = NULL, distances = f$distances)
+        faissr_duplicate_graph_repairs(x, f$ids, distances, slots,
+            devices = ids)
+    empty <- repair(1L, 0L, f$distances + 1)
+    expect_identical(empty$search_backend, "none")
+    expect_identical(empty$search_passes, 0L)
+    expect_null(empty$cuda)
+    for (slots in 1:3) {
+        cpu <- repair(slots)
+        gpu <- repair(slots, 0)
+        fields <- c("rows", "idx", "dist", "groups", "scanned_zero_rows")
+        expect_identical(gpu[fields], cpu[fields])
+        expect_identical(gpu$search_backend, "cuda_screen_cpu_exact")
+        expect_identical(gpu$cuda$devices, 0L)
+        expect_identical(gpu$search_passes, gpu$cuda$batches)
+        expect_equal(gpu$cuda$rows, nrow(x))
+        expect_gt(gpu$cuda$survivors, 0)
+        expect_gt(gpu$cuda$h2d_bytes, 0)
+        expect_gt(gpu$cuda$d2h_bytes, 0)
+    }
+})
+
+test_that("CUDA screening returns exact sparse and saturated anchors", {
+    skip_if_not_installed("float")
+    skip_if_not(cuda_available())
+    for (tail in list(seq_len(512L), rep(c(-1, 1), 25L))) {
+        f <- duplicate_repair_fixture(cbind(c(rep(0, 36L), tail), 0))
+        x <- float::fl(f$data)
+        run <- function(devices) faissr_duplicate_graph_repairs(
+            x, f$ids, f$distances, 1L, devices = devices)
+        host <- run(NULL)
+        gpu <- run(0L)
+        keys <- c("rows", "idx", "dist", "groups", "scanned_zero_rows")
+        expect_identical(gpu[keys], host[keys])
+        expect_identical(gpu$search_backend, "cuda_screen_cpu_exact")
+        dense <- 4 * ceiling(nrow(x) / 32) * gpu$groups
+        if (length(tail) > 50L)
+            expect_lt(gpu$cuda$d2h_bytes, 8 + dense)
+        else
+            expect_equal(gpu$cuda$d2h_bytes, 8 + dense)
     }
 })

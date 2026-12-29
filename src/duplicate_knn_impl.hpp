@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 // This implementation uses the row readers in filebacked_knn.cpp.
+#ifdef FAISSR_HAS_CUDA
+#include "nn_cuda_anchors.hpp"
+#include <atomic>
+#include <bit>
+#include <future>
+#endif
+
 namespace {
 
 constexpr std::uint64_t duplicate_repair_fixed_overhead = 65536;
@@ -214,6 +221,68 @@ void consider_duplicate_repair_hit(DuplicateRepairQuery<Value>& query,
   std::copy_n(row, columns, query.selected_vectors.data() + position * columns);
 }
 
+using AnchorQueries = std::vector<DuplicateRepairQuery<float>>;
+
+// Merge contiguous owners in increasing ID order. Equal vectors in separate
+// owners retain their smallest ID. No additional feature reads are needed.
+[[maybe_unused]] void merge_anchor_hits(AnchorQueries& queries,
+    const AnchorQueries& owner, std::size_t first, std::size_t cols,
+    std::size_t slots) {
+  for (std::size_t g = 0; g < owner.size(); ++g) {
+    for (std::size_t j = 0; j < owner[g].found; ++j)
+      consider_duplicate_repair_hit(queries[first + g],
+          owner[g].selected_vectors.data() + j * cols,
+          owner[g].hits[j].second, cols, slots);
+  }
+}
+
+struct AnchorRequest {
+  std::vector<int> devices;
+  std::uint64_t limit = 0;
+};
+
+AnchorRequest anchor_request(const Rcpp::List& args) {
+  AnchorRequest request;
+  const auto numeric = [](SEXP x) {
+    return (TYPEOF(x) == INTSXP || TYPEOF(x) == REALSXP) &&
+      !Rf_isObject(x) && Rf_isNull(Rf_getAttrib(x, R_DimSymbol));
+  };
+  if (args.containsElementNamed("device_limit")) {
+    const SEXP x = args["device_limit"];
+    if (!numeric(x) || XLENGTH(x) != 1)
+      Rcpp::stop("device_limit must be a single byte limit");
+    const double value = Rcpp::as<double>(x);
+    if (!std::isfinite(value) || value < 0 || value > 9007199254740991. ||
+        value != std::floor(value))
+      Rcpp::stop("device_limit must be nonnegative whole bytes");
+    request.limit = static_cast<std::uint64_t>(value);
+  }
+  const SEXP ids = args.containsElementNamed("devices") ?
+    static_cast<SEXP>(args["devices"]) : R_NilValue;
+  if (Rf_isNull(ids)) {
+    if (request.limit) Rcpp::stop("device_limit requires explicit devices");
+    return request;
+  }
+  if (!numeric(ids) || XLENGTH(ids) < 1 || XLENGTH(ids) > 16)
+    Rcpp::stop("Expected 1 to 16 CUDA device IDs for duplicate repair");
+  for (R_xlen_t i = 0; i < XLENGTH(ids); ++i) {
+    const double d = TYPEOF(ids) == INTSXP ? INTEGER(ids)[i] : REAL(ids)[i];
+    auto& seen = request.devices;
+    if (!std::isfinite(d) || d < 0 || d > INT_MAX || d != std::floor(d) ||
+        std::find(seen.begin(), seen.end(), d) != seen.end())
+      Rcpp::stop("CUDA device IDs must be distinct nonnegative integers");
+    seen.push_back(static_cast<int>(d));
+  }
+#ifndef FAISSR_HAS_CUDA
+  Rcpp::stop("CUDA duplicate repair is unavailable in this build");
+#endif
+  return request;
+}
+
+#ifdef FAISSR_HAS_CUDA
+#include "duplicate_knn_cuda.hpp"
+#endif
+
 #if defined(_OPENMP) && _OPENMP >= 201307 && !defined(__FAST_MATH__) && \
     (!defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
 // The resident float32 matrix is column-major. Read each reference row
@@ -319,15 +388,9 @@ bool duplicate_repair_owners(const BatchSource& source,
     }
     if (invalid) Rcpp::stop("Resident KNN input contains nonfinite float32 values");
   }
-  // Earlier owners have smaller IDs, including for equal vectors. Reuse
-  // the retained feature values so merging never reads the input again.
   for (const auto& owner : local) {
     Rcpp::checkUserInterrupt();
-    for (std::size_t g = 0; g < queries.size(); ++g)
-      for (std::size_t j = 0; j < owner[g].found; ++j)
-        consider_duplicate_repair_hit(queries[g],
-            owner[g].selected_vectors.data() + j * cols,
-            owner[g].hits[j].second, cols, slots);
+    merge_anchor_hits(queries, owner, 0, cols, slots);
   }
   return true;
 }
@@ -336,7 +399,7 @@ bool duplicate_repair_owners(const BatchSource& source,
 template<class Value>
 Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
     DuplicateRepairGraph& graph, std::size_t slots, std::uint64_t max_bytes,
-    int workers) {
+    int workers, const AnchorRequest& request) {
   const auto columns = static_cast<std::size_t>(source.file.columns);
   const std::uint64_t feature_bytes = columns * sizeof(Value);
   const std::uint64_t distance_bytes = graph.width * sizeof(float);
@@ -433,11 +496,25 @@ Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
     first += count;
   }
   bool searched = false;
+  int passes = !queries.empty();
+  const char* backend = request.devices.empty() ? "cpu_exact" : "none";
+  Rcpp::List cuda;
+#ifdef FAISSR_HAS_CUDA
+  if constexpr (std::is_same_v<Value, float>) {
+    if (!request.devices.empty() && !queries.empty()) {
+      cuda = screen_anchor_owners(source, queries, patches, slots, workers,
+          max_bytes - used + data_block_rows * feature_bytes, request);
+      backend = "cuda_screen_cpu_exact";
+      passes = Rcpp::as<int>(cuda["batches"]);
+      searched = true;
+    }
+  }
+#endif
 #if defined(_OPENMP) && _OPENMP >= 201307 && !defined(__FAST_MATH__) && \
     (!defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__)
   if constexpr (std::is_same_v<Value, float>) {
     // The ordinary data block is not allocated on the owner route.
-    searched = duplicate_repair_owners(source, queries, patches, slots,
+    if (!searched) searched = duplicate_repair_owners(source, queries, patches, slots,
         workers, max_bytes - used + data_block_rows * feature_bytes);
   }
 #endif
@@ -486,7 +563,12 @@ Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
   }
   for (const auto& group : queries) {
     if (group.found != slots)
-      return Rcpp::List::create(Rcpp::Named("insufficient_anchors") = true);
+      return Rcpp::List::create(
+          Rcpp::Named("insufficient_anchors") = true,
+          Rcpp::Named("groups") = static_cast<double>(queries.size()),
+          Rcpp::Named("scanned_zero_rows") = static_cast<double>(zero_rows),
+          Rcpp::Named("search_backend") = backend,
+          Rcpp::Named("search_passes") = passes);
   }
   Rcpp::NumericVector rows(patches.size());
   Rcpp::NumericMatrix new_ids(patches.size(), slots);
@@ -505,16 +587,19 @@ Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
       new_distances(i, j) = distance;
     }
   }
-  return Rcpp::List::create(
+  auto result = Rcpp::List::create(
     Rcpp::Named("rows") = rows, Rcpp::Named("idx") = new_ids,
     Rcpp::Named("dist") = new_distances,
     Rcpp::Named("groups") = static_cast<double>(queries.size()),
     Rcpp::Named("scanned_zero_rows") = static_cast<double>(zero_rows),
-    Rcpp::Named("search_passes") = static_cast<int>(!queries.empty()),
-    Rcpp::Named("search_backend") = "cpu_exact");
+    Rcpp::Named("search_passes") = passes,
+    Rcpp::Named("search_backend") = backend);
+  if (cuda.size()) result["cuda"] = cuda;
+  return result;
 }
 
 Rcpp::List duplicate_graph_repairs(Rcpp::List args) {
+  const auto request = anchor_request(args);
   const Rcpp::List specification = args["source"];
   Rcpp::List parent = specification;
   auto format = Rcpp::as<std::string>(parent["format"]);
@@ -577,13 +662,19 @@ Rcpp::List duplicate_graph_repairs(Rcpp::List args) {
       width > INT_MAX || workers > INT_MAX) {
     Rcpp::stop("Duplicate repair requires k < nrow and one to three slots below k");
   }
+  if (!request.devices.empty()) {
+    if (!source.memory || !source.float32_data || sizeof(std::size_t) < 8)
+      Rcpp::stop("CUDA repair requires resident float32 data on a 64-bit host");
+    if (columns > 1048573 || source.file.rows < request.devices.size())
+      Rcpp::stop("CUDA repair input dimensions do not support this request");
+  }
   DuplicateRepairGraph graph(ids, distances, source.file.rows, width);
   if (source.memory && !source.float32_data) {
     return run_duplicate_graph_repairs<double>(source, graph, slots,
-        memory, static_cast<int>(workers));
+        memory, static_cast<int>(workers), request);
   }
   return run_duplicate_graph_repairs<float>(source, graph, slots,
-      memory, static_cast<int>(workers));
+      memory, static_cast<int>(workers), request);
 }
 
 }  // namespace

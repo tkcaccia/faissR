@@ -561,11 +561,9 @@ EOF
     cppflags="$cppflags -DFAISSR_HAS_CUDA $cuda_cppflags"
     libs="$libs $cuda_ldflags -lcudart -lcublas"
     cuda_rule="
-all: \$(SHLIB)
-
 CUDA_NVCCFLAGS = -std=c++17 -x cu -Xcompiler -fPIC$cuda_arch_flags $cuda_extra_flags
 
-nn_cuda_kernels.o: nn_cuda_kernels.cpp
+nn_cuda_kernels.o: nn_cuda_kernels.cpp nn_cuda_anchors.cuh nn_cuda_anchors.hpp
 	\$(NVCC) \$(CUDA_NVCCFLAGS) -c \$< -o \$@
 "
   fi
@@ -708,9 +706,12 @@ fi
   fi
   printf '%s%s\n' 'PKG_LIBS = $(SHLIB_OPENMP_CXXFLAGS) ' \
     "$faiss_openmp_flags $libs $faiss_numerical_libs \$(LAPACK_LIBS) \$(BLAS_LIBS) \$(FLIBS)"
+  echo 'all: $(SHLIB)'
+  echo "filebacked_knn.o: duplicate_knn_impl.hpp"
   if [ "$cuda_objects" != "nn_cuda_stub.o" ]; then
     echo "NVCC = $nvcc"
     printf "%s" "$cuda_rule"
+    echo "filebacked_knn.o: duplicate_knn_cuda.hpp nn_cuda_anchors.hpp"
     printf "%s" "$cuvs_compact_rule"
   fi
     echo "OBJECTS = RcppExports.o embedding_utils.o nn.o nn_auto_select.o nn_fortran.o filebacked_knn.o knn_graph_reorder.o nn_shard_merge.o nn_layout_radii.o faissr_console.o $faiss_objects $cuvs_objects nn_cuda_bridge.o $cuda_objects nn_metal_bridge.o $metal_objects"

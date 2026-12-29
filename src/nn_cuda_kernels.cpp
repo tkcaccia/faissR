@@ -1804,3 +1804,5 @@ extern "C" int faissr_cuda_row_candidate_knn_float(const float* data,
   cleanup();
   return 0;
 }
+
+#include "nn_cuda_anchors.cuh"
