@@ -397,9 +397,55 @@ bool duplicate_repair_owners(const BatchSource& source,
 #endif
 
 template<class Value>
+Rcpp::List duplicate_repair_result(
+    const std::vector<DuplicateRepairQuery<Value>>& queries,
+    const std::vector<std::pair<DuplicateRepairGraph::Id, std::size_t>>& patches,
+    std::size_t slots, std::uint64_t zero_rows, bool files,
+    const char* backend = "cpu_exact", int passes = -1) {
+  if (passes < 0) passes = !queries.empty();
+  for (const auto& group : queries) {
+    if (group.found != slots)
+      return Rcpp::List::create(
+          Rcpp::Named("insufficient_anchors") = true,
+          Rcpp::Named("groups") = static_cast<double>(queries.size()),
+          Rcpp::Named("scanned_zero_rows") = static_cast<double>(zero_rows),
+          Rcpp::Named("search_backend") = backend,
+          Rcpp::Named("search_passes") = passes);
+  }
+  Rcpp::NumericVector rows(patches.size());
+  Rcpp::NumericMatrix new_ids(patches.size(), slots);
+  Rcpp::NumericMatrix new_distances(patches.size(), slots);
+  for (std::size_t i = 0; i < patches.size(); ++i) {
+    rows[i] = patches[i].first;
+    const auto& hits = queries[patches[i].second].hits;
+    for (std::size_t j = 0; j < slots; ++j) {
+      const double distance = std::is_same_v<Value, float> ?
+        std::sqrt(hits[j].first) : hits[j].first;
+      if (files && (distance > std::numeric_limits<float>::max() ||
+                         static_cast<float>(distance) == 0.0f)) {
+        Rcpp::stop("Duplicate repair distance is outside float32 graph range");
+      }
+      new_ids(i, j) = hits[j].second;
+      new_distances(i, j) = distance;
+    }
+  }
+  return Rcpp::List::create(
+    Rcpp::Named("rows") = rows, Rcpp::Named("idx") = new_ids,
+    Rcpp::Named("dist") = new_distances,
+    Rcpp::Named("groups") = static_cast<double>(queries.size()),
+    Rcpp::Named("scanned_zero_rows") = static_cast<double>(zero_rows),
+    Rcpp::Named("search_passes") = passes,
+    Rcpp::Named("search_backend") = backend);
+}
+
+#ifdef FAISSR_HAS_CUDA
+#include "borrow_anchor_plan.hpp"
+#endif
+
+template<class Value>
 Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
     DuplicateRepairGraph& graph, std::size_t slots, std::uint64_t max_bytes,
-    int workers, const AnchorRequest& request) {
+    int workers, const AnchorRequest& request, SEXP borrow = R_NilValue) {
   const auto columns = static_cast<std::size_t>(source.file.columns);
   const std::uint64_t feature_bytes = columns * sizeof(Value);
   const std::uint64_t distance_bytes = graph.width * sizeof(float);
@@ -495,6 +541,19 @@ Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
     }
     first += count;
   }
+#ifdef FAISSR_HAS_CUDA
+  if constexpr (std::is_same_v<Value, float>) {
+    if (borrow != R_NilValue) {
+      if (queries.empty()) return Rcpp::List::create(
+          Rcpp::Named("handle") = R_NilValue, Rcpp::Named("patch") =
+          duplicate_repair_result(queries, patches, slots, zero_rows, false));
+      return make_anchor_plan(borrow, source, queries, patches, slots,
+          zero_rows, max_bytes - used);
+    }
+  }
+#else
+  (void)borrow;
+#endif
   bool searched = false;
   int passes = !queries.empty();
   const char* backend = request.devices.empty() ? "cpu_exact" : "none";
@@ -561,45 +620,28 @@ Rcpp::List run_duplicate_graph_repairs(const BatchSource& source,
       first += count;
     }
   }
-  for (const auto& group : queries) {
-    if (group.found != slots)
-      return Rcpp::List::create(
-          Rcpp::Named("insufficient_anchors") = true,
-          Rcpp::Named("groups") = static_cast<double>(queries.size()),
-          Rcpp::Named("scanned_zero_rows") = static_cast<double>(zero_rows),
-          Rcpp::Named("search_backend") = backend,
-          Rcpp::Named("search_passes") = passes);
-  }
-  Rcpp::NumericVector rows(patches.size());
-  Rcpp::NumericMatrix new_ids(patches.size(), slots);
-  Rcpp::NumericMatrix new_distances(patches.size(), slots);
-  for (std::size_t i = 0; i < patches.size(); ++i) {
-    rows[i] = patches[i].first;
-    const auto& hits = queries[patches[i].second].hits;
-    for (std::size_t j = 0; j < slots; ++j) {
-      const double distance = std::is_same_v<Value, float> ?
-        std::sqrt(hits[j].first) : hits[j].first;
-      if (graph.files && (distance > std::numeric_limits<float>::max() ||
-                         static_cast<float>(distance) == 0.0f)) {
-        Rcpp::stop("Duplicate repair distance is outside float32 graph range");
-      }
-      new_ids(i, j) = hits[j].second;
-      new_distances(i, j) = distance;
-    }
-  }
-  auto result = Rcpp::List::create(
-    Rcpp::Named("rows") = rows, Rcpp::Named("idx") = new_ids,
-    Rcpp::Named("dist") = new_distances,
-    Rcpp::Named("groups") = static_cast<double>(queries.size()),
-    Rcpp::Named("scanned_zero_rows") = static_cast<double>(zero_rows),
-    Rcpp::Named("search_passes") = passes,
-    Rcpp::Named("search_backend") = backend);
+  auto result = duplicate_repair_result(queries, patches, slots, zero_rows,
+      graph.files, backend, passes);
   if (cuda.size()) result["cuda"] = cuda;
   return result;
 }
 
 Rcpp::List duplicate_graph_repairs(Rcpp::List args) {
   const auto request = anchor_request(args);
+  const bool borrow = args.containsElementNamed("borrow") &&
+      Rcpp::as<bool>(args["borrow"]);
+  if ((borrow && (!request.devices.empty() ||
+                 args.containsElementNamed("finish"))) ||
+      (!request.devices.empty() && args.containsElementNamed("finish")))
+    Rcpp::stop("Conflicting CUDA anchor ownership");
+#ifdef FAISSR_HAS_CUDA
+  if (args.containsElementNamed("finish"))
+    return finish_anchor_plan(args["finish"]);
+#else
+  if (borrow) return Rcpp::List::create();
+  if (args.containsElementNamed("finish"))
+    Rcpp::stop("No CUDA anchor support");
+#endif
   const Rcpp::List specification = args["source"];
   Rcpp::List parent = specification;
   auto format = Rcpp::as<std::string>(parent["format"]);
@@ -668,13 +710,56 @@ Rcpp::List duplicate_graph_repairs(Rcpp::List args) {
     if (columns > 1048573 || source.file.rows < request.devices.size())
       Rcpp::stop("CUDA repair input dimensions do not support this request");
   }
+  if (borrow && (!source.memory || !source.float32_data || file_graph ||
+      !Rf_inherits(distances, "float32") || TYPEOF(ids) != INTSXP ||
+      source.file.first || source.file.rows != source.memory_rows ||
+      source.file.rows > INT_MAX || columns > 4096 || sizeof(void*) < 8 ||
+      slots != 2 || width != 30)) return Rcpp::List::create();
   DuplicateRepairGraph graph(ids, distances, source.file.rows, width);
   if (source.memory && !source.float32_data) {
     return run_duplicate_graph_repairs<double>(source, graph, slots,
         memory, static_cast<int>(workers), request);
   }
   return run_duplicate_graph_repairs<float>(source, graph, slots,
-      memory, static_cast<int>(workers), request);
+      memory, static_cast<int>(workers), request,
+      borrow ? buffers[0] : R_NilValue);
 }
 
 }  // namespace
+
+// Called synchronously on the PCA thread after the raw H2D transfer and
+// before centering. The callback never enters R or takes ownership of PCA.
+extern "C" int faissR_cuda_anchor_borrow_v1(void* state, const float* host,
+    const float* gpu, int rows, int cols, char* error, std::size_t length) {
+  const auto fail = [&](const char* msg) {
+    if (error && length) {
+      const auto count = std::min(length - 1, std::strlen(msg));
+      std::memcpy(error, msg, count);
+      error[count] = '\0';
+    }
+    return 1;
+  };
+#ifdef FAISSR_HAS_CUDA
+  try {
+    std::lock_guard<std::mutex> lock(anchor_mutex);
+    auto it = anchor_plans.find(state);
+    if (it == anchor_plans.end()) return fail("Invalid CUDA repair state");
+    auto& plan = *it->second;
+    if (plan.started) return fail("CUDA repair state already used");
+    if (!gpu || plan.rows != rows || plan.cols != cols ||
+        static_cast<const void*>(host) != plan.input)
+      return fail("CUDA PCA input does not match original repair input");
+    plan.started = true;
+    plan.search(gpu);
+    plan.complete = true;
+    return 0;
+  } catch (const std::exception& ex) {
+    return fail(ex.what());
+  } catch (...) {
+    return fail("Unknown CUDA anchor error");
+  }
+#else
+  (void)state; (void)host; (void)gpu; (void)rows; (void)cols;
+  return fail("No CUDA anchor support");
+#endif
+}

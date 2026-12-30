@@ -1,4 +1,5 @@
 #include <Rcpp.h>
+#include <mutex>
 
 #include <algorithm>
 #include <array>

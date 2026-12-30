@@ -712,6 +712,7 @@ fi
     echo "NVCC = $nvcc"
     printf "%s" "$cuda_rule"
     echo "filebacked_knn.o: duplicate_knn_cuda.hpp nn_cuda_anchors.hpp"
+    echo "filebacked_knn.o: borrow_anchor_plan.hpp"
     printf "%s" "$cuvs_compact_rule"
   fi
     echo "OBJECTS = RcppExports.o embedding_utils.o nn.o nn_auto_select.o nn_fortran.o filebacked_knn.o knn_graph_reorder.o nn_shard_merge.o nn_layout_radii.o faissr_console.o $faiss_objects $cuvs_objects nn_cuda_bridge.o $cuda_objects nn_metal_bridge.o $metal_objects"

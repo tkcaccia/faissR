@@ -355,3 +355,33 @@ test_that("CUDA screening returns exact sparse and saturated anchors", {
             expect_equal(gpu$cuda$d2h_bytes, 8 + dense)
     }
 })
+
+test_that("an anchor plan cannot request two owners", {
+    run <- getFromNamespace("duplicate_graph_repairs_cpp", "faissR")
+    expect_error(run(list(borrow = TRUE, finish = NULL)),
+        "Conflicting CUDA anchor ownership")
+})
+
+test_that("failed anchor searches preserve their scope", {
+    x <- rbind(matrix(0, 34L, 4L), rep(1, 4L))
+    d <- duplicate_repair_fixture(x)
+    run <- function(...) tryCatch(faissr_duplicate_graph_repairs(
+        d$data, d$ids, d$distances, 2L, ...),
+        faissr_duplicate_repair_insufficient_anchors = function(e) e$search)
+    a <- run()
+    expect_true(a$insufficient_anchors)
+    expect_identical(a$search_backend, "cpu_exact")
+    expect_identical(a$search_passes, 1L)
+    expect_equal(a$scanned_zero_rows, 34)
+    expect_equal(a$groups, 1)
+    expect_null(a$cuda)
+    if (cuda_available() && requireNamespace("float", quietly = TRUE)) {
+        d$data <- float::fl(d$data)
+        d$distances <- float::fl(d$distances)
+        b <- run(devices = 0L)
+        expect_identical(b$search_backend, "cuda_screen_cpu_exact")
+        expect_identical(b$cuda$devices, 0L)
+        expect_identical(b$search_passes, b$cuda$batches)
+        expect_equal(b$cuda$rows, 35)
+    }
+})
