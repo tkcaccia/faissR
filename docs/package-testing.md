@@ -6,11 +6,13 @@ distinguish candidates even when their package version is unchanged.
 
 ## Scope and entry points
 
-`.github/package-check/` contains the reusable runner, Linux image definitions,
-native Windows/macOS launchers, and an SSH matrix controller. `run.R` also works
-for another R source package: omit its optional fourth (package-specific smoke)
-argument and provide that package's dependencies in a separate library. The
-matrix wrappers and `dependencies.R` currently select the faissR profile.
+`.github/package-check/` contains the R runner, Linux image definitions and
+native Windows and macOS launchers. The optional
+[SSH matrix controller](https://github.com/tkcaccia/fastEmbed-extra/tree/main/tools/faissR-package-check)
+and its report collector live in fastEmbed-extra. To use `run.R` with
+another R source package, omit its optional fourth argument and provide that
+package's dependencies in a separate library. The matrix wrappers and
+`dependencies.R` select the faissR profile.
 
 The native targets are macOS arm64 and Windows x64. Linux distributions run as
 read-only Singularity images on the same Linux kernel. This tests distribution
@@ -19,10 +21,13 @@ covered by a CPU pass. Never silently substitute a diagnostic build for FAISS.
 
 ## First-time setup
 
-Prerequisites: SSH/SCP and Python 3.11+ on the controller; R and its development
-toolchain on native hosts; Singularity with working fakeroot on Linux. Existing
-SSH authorization is used without changing server settings. Keep a local copy
-of `hosts.example.json` outside the repository with actual host paths.
+Native checks require R and its development toolchain. Linux image checks
+require Singularity with working fakeroot. Only the external controller
+needs SSH, SCP and Python 3.11 or later. Use existing SSH authorization.
+Copy `tools/faissR-package-check/hosts.example.json` from fastEmbed-extra
+to a private lab directory outside both checkouts, then edit the host aliases
+and paths in the private copy. Keep credentials out of this file. Store
+results outside both repositories because logs contain machine details.
 
 On macOS, use a compatible R, compiler, Fortran and OpenMP installation
 as described in the installation documentation. Install missing R dependencies
@@ -141,18 +146,21 @@ The second command changes layout only. It keeps generated wrapper signatures
 within the package's 80-column source convention without changing their parsed
 R expressions.
 
-Build the package using `R CMD build` first. Run from the controller:
+Build the archive once with `R CMD build`. From the corresponding faissR
+checkout, point the external controller at the native harness in that checkout.
+Use the same controller directory for the report commands below.
 
 ```sh
-python3 .github/package-check/matrix.py /absolute/lab/hosts.json \
+checks=/absolute/fastEmbed-extra/tools/faissR-package-check
+python3 -B "$checks/matrix.py" /absolute/lab/hosts.json \
   /absolute/faissR_VERSION.tar.gz /absolute/lab/runs/UNIQUE_RUN \
-  --commit SOURCE_COMMIT
+  --faissr-root "$PWD" --commit SOURCE_COMMIT
 ```
 
 Targets run sequentially and failures do not suppress later targets. The
-controller first snapshots the archive and harness into the local run folder,
-so later edits cannot change the inputs of an in-progress matrix. The
-controller copies the harness and identical source archive, verifies remote
+controller snapshots the archive and the required native runner files
+into the local run folder. `harness.sha256` records the files in this
+snapshot. The controller copies these files and the same archive, verifies remote
 source checksums, runs checks, and retrieves artifacts. A new output directory
 is mandatory. A failed SSH connection is BLOCKED, not a package test failure.
 Supply a dirty-tree identifier and retain the patch if testing uncommitted fixes.
@@ -319,7 +327,7 @@ Before reporting a complete matrix, verify the final logs, stages, expected
 profile set and shared archive identity with:
 
 ```sh
-python3 .github/package-check/summarize.py /lab/run-a /lab/run-b \
+python3 -B "$checks/summarize.py" /lab/run-a /lab/run-b \
   --expect target-a,target-b
 ```
 
@@ -330,7 +338,7 @@ When a profile is rerun in a new directory, keep the failed attempt unchanged.
 Select the successful evidence for each expected profile explicitly:
 
 ```sh
-python3 .github/package-check/summarize.py \
+python3 -B "$checks/summarize.py" \
   --select target-a=/lab/original-run \
   --select target-b=/lab/corrected-run --expect target-a,target-b
 ```
