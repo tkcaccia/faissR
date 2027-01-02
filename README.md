@@ -293,8 +293,10 @@ headers and libraries discovered by `configure`.
 - Set the faissR session default with
   `options(faissR.backend = "cuda")`, or use
   `Sys.setenv(FAISSR_BACKEND = "cuda")`. An explicit function argument always
-  takes precedence. faissR supports CPU and CUDA; a `"metal"` setting is
-  rejected clearly.
+  takes precedence. The public backend setting accepts CPU and CUDA.
+  The native Metal bridge used by fastEmbedR requires an Apple GPU
+  (family 7 or later) and 32-lane SIMD groups. It rejects an incompatible
+  device before running a neighbor search.
 - Publication comparison scripts are organized under
   `benchmark_scripts/jss_reproduction/validation/`. The completed
   `comprehensive_r_comparison` study includes FNN, RANN, rnndescent,

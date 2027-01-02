@@ -39,6 +39,7 @@ r-compat.patch is applied only to the extracted package-local build tree:
 - Header-only emulated SIMD helpers are inline; MinGW alignment uses standard
   alignas, a spurious leading fallthrough annotation is removed, and NSG index
   deserialization uses exhaustive conditional construction.
+- The emulated SIMD diagnostic strings use a shared, bounded formatter.
 - FAISS file I/O includes cerrno explicitly rather than depending on a
   transitive include from a particular C++ standard library.
 - The mapped-file owner uses an explicit fclose deleter type, avoiding a GCC

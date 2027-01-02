@@ -399,42 +399,90 @@
      asm volatile("rdtsc \n\t" : "=a"(low), "=d"(high));
 --- a/faiss/utils/simdlib_emulated.h
 +++ b/faiss/utils/simdlib_emulated.h
-@@ -896,7 +896,7 @@
- namespace {
- 
+@@ -11,2 +11,3 @@
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
+@@ -23,2 +24,15 @@
+     };
++
++    template <typename T, size_t N>
++    static std::string format_lanes(const char* fmt, const T (&lanes)[N]) {
++        char res[1000];
++        size_t used = 0;
++        for (const auto value : lanes) {
++            const size_t left = sizeof(res) - used;
++            const int n = std::snprintf(res + used, left, fmt, value);
++            if (n <= 0 || static_cast<size_t>(n) >= left) return {};
++            used += static_cast<size_t>(n);
++        }
++        return std::string(res, used - 1); // omit the final comma
++    }
+
+@@ -124,9 +138,3 @@
+     std::string elements_to_string(const char* fmt) const {
+-        char res[1000], *ptr = res;
+-        for (int i = 0; i < 16; i++) {
+-            ptr += sprintf(ptr, fmt, u16[i]);
+-        }
+-        // strip last ,
+-        ptr[-1] = 0;
+-        return std::string(res);
++        return format_lanes(fmt, u16);
+     }
+@@ -485,9 +493,3 @@
+     std::string elements_to_string(const char* fmt) const {
+-        char res[1000], *ptr = res;
+-        for (int i = 0; i < 32; i++) {
+-            ptr += sprintf(ptr, fmt, u8[i]);
+-        }
+-        // strip last ,
+-        ptr[-1] = 0;
+-        return std::string(res);
++        return format_lanes(fmt, u8);
+     }
+@@ -677,9 +679,3 @@
+     std::string elements_to_string(const char* fmt) const {
+-        char res[1000], *ptr = res;
+-        for (int i = 0; i < 8; i++) {
+-            ptr += sprintf(ptr, fmt, u32[i]);
+-        }
+-        // strip last ,
+-        ptr[-1] = 0;
+-        return std::string(res);
++        return format_lanes(fmt, u32);
+     }
+@@ -827,9 +823,3 @@
+     std::string tostring() const {
+-        char res[1000], *ptr = res;
+-        for (int i = 0; i < 8; i++) {
+-            ptr += sprintf(ptr, "%g,", f32[i]);
+-        }
+-        // strip last ,
+-        ptr[-1] = 0;
+-        return std::string(res);
++        return format_lanes("%g,", f32);
+     }
+@@ -898,3 +888,3 @@
  // get even float32's of a and b, interleaved
 -simd8float32 geteven(const simd8float32& a, const simd8float32& b) {
 +inline simd8float32 geteven(const simd8float32& a, const simd8float32& b) {
      simd8float32 c;
- 
-     c.f32[0] = a.f32[0];
-@@ -913,7 +913,7 @@
- }
- 
+@@ -915,3 +905,3 @@
  // get odd float32's of a and b, interleaved
 -simd8float32 getodd(const simd8float32& a, const simd8float32& b) {
 +inline simd8float32 getodd(const simd8float32& a, const simd8float32& b) {
      simd8float32 c;
- 
-     c.f32[0] = a.f32[1];
-@@ -931,7 +931,7 @@
- 
- // 3 cycles
+@@ -933,3 +923,3 @@
  // if the lanes are a = [a0 a1] and b = [b0 b1], return [a0 b0]
 -simd8float32 getlow128(const simd8float32& a, const simd8float32& b) {
 +inline simd8float32 getlow128(const simd8float32& a, const simd8float32& b) {
      simd8float32 c;
- 
-     c.f32[0] = a.f32[0];
-@@ -947,7 +947,7 @@
-     return c;
- }
- 
+@@ -949,3 +939,3 @@
+
 -simd8float32 gethigh128(const simd8float32& a, const simd8float32& b) {
 +inline simd8float32 gethigh128(const simd8float32& a, const simd8float32& b) {
      simd8float32 c;
- 
-     c.f32[0] = a.f32[4];
 --- a/faiss/utils/simdlib_neon.h
 +++ b/faiss/utils/simdlib_neon.h
 @@ -1334,24 +1334,24 @@

@@ -1680,6 +1680,19 @@ struct QueryIvfParamsHost {
   std::uint32_t n_reference, n_query, p, qdim, nlist, nprobe, k;
 };
 
+// These kernels use 32 lanes per SIMD group and shared CPU/GPU buffers.
+// A default Metal device also exists on Macs outside that hardware family.
+id<MTLDevice> new_knn_device() {
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 110000
+  if (@available(macOS 11.0, *)) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if ([device supportsFamily:MTLGPUFamilyApple7]) return device;
+    [device release];
+  }
+#endif
+  return nil;
+}
+
 id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device,
     id<MTLLibrary> library, NSString* name,
     MTLFunctionConstantValues* constants = nil) {
@@ -1698,6 +1711,10 @@ id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device,
     Rcpp::stop("failed to build Metal pipeline `%s`: %s",
       [name UTF8String],
       error ? [[error description] UTF8String] : "unknown");
+  }
+  if ([result threadExecutionWidth] != 32) {
+    [result release];
+    Rcpp::stop("Metal KNN needs a 32-lane SIMD group for %s.", [name UTF8String]);
   }
   return result;
 }
@@ -1767,8 +1784,8 @@ MetalKnnState& metal_knn_state() {
       state.shortlist_pipeline != nil && state.rerank_pipeline != nil) {
     return state;
   }
-  state.device = MTLCreateSystemDefaultDevice();
-  if (state.device == nil) Rcpp::stop("No Metal device is available.");
+  state.device = new_knn_device();
+  if (state.device == nil) Rcpp::stop("Metal KNN requires an Apple GPU (family 7 or later).");
   state.queue = [state.device newCommandQueue];
   MTLCompileOptions* options = metal_knn_compile_options();
   NSError* error = nil;
@@ -2771,7 +2788,7 @@ Rcpp::List metal_cagra_build(MetalKnnState& state, id<MTLBuffer> points,
 
 bool faissr_metal_knn_available_impl() {
   @autoreleasepool {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLDevice> device = new_knn_device();
     const bool available = device != nil;
     if (device != nil) [device release];
     return available;
@@ -3438,7 +3455,7 @@ Rcpp::List faissr_metal_knn_file_float(std::vector<float> values,
 
 bool faissr_metal_file_capacity(double bytes) {
   @autoreleasepool {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLDevice> device = new_knn_device();
     if (device == nil) return false;
     const double working_set = static_cast<double>(
       [device recommendedMaxWorkingSetSize]);
@@ -3466,7 +3483,7 @@ static MetalTiledPlan metal_cagra_file_plan(int rows, int columns, int k,
     double target, double limit) {
   if (!faissr_metal::cagra_shape_supported(rows, columns, k)) return {};
   @autoreleasepool {
-    id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
+    id<MTLDevice> device = [new_knn_device() autorelease];
     const auto degree = faissr_metal::cagra_graph_degree(
       rows, columns, k, target, true);
     return metal_cagra_tiled_plan(device, rows, columns, degree, limit);
@@ -3485,7 +3502,7 @@ Rcpp::List faissr_metal_file_cagra_group_resources(int rows, int columns,
     return Rcpp::List::create();
   }
   @autoreleasepool {
-    id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
+    id<MTLDevice> device = [new_knn_device() autorelease];
     constexpr auto minimum = faissr_metal::kTiledMinRows;
     constexpr std::uint64_t degree_change = 5000000;
     const auto small_degree = faissr_metal::cagra_graph_degree(

@@ -1,3 +1,13 @@
+test_that("unavailable Metal KNN fails before returning neighbors", {
+    if (!faissR:::nn_metal_available_cpp()) {
+        x <- matrix(as.double(seq_len(32L)), 8L)
+        expect_error(faissR:::nn_metal_cpp(x, 2L, "exact"),
+            "Metal KNN requires")
+    } else {
+        expect_identical(Sys.info()[["sysname"]], "Darwin")
+    }
+})
+
 test_that("the external Metal CAGRA entry point has a CPU-build stub", {
     skip_if(Sys.info()[["sysname"]] == "Darwin", "Linux CPU stub only")
     expect_error(faissR:::file_metal_cagra_query_cpp(

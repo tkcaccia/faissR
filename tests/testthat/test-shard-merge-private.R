@@ -19,7 +19,9 @@ test_that("private shard merge preserves exact IDs and distances", {
           try {
             const Guard guard{unwound};
             merge(arguments);
-          } catch (const Rcpp::exception&) {
+          } catch (const std::exception& error) {
+            const std::string message(error.what());
+            if (message.find("invalid neighbor") == std::string::npos) throw;
             return Rcpp::wrap(unwound);
           }
           return Rcpp::wrap(false);

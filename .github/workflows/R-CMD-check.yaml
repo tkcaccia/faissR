@@ -131,6 +131,7 @@ jobs:
         run: |
           export DEVELOPER_DIR=/Applications/Xcode_16.2.app/Contents/Developer
           xcrun clang++ --version
+          command -v checkbashisms >/dev/null || brew install checkbashisms
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
       - name: Check automatic macOS OpenMP selection without a custom prefix
         if: runner.os == 'macOS'
@@ -149,6 +150,12 @@ jobs:
           Rscript .github/scripts/limit-check-threads.R --check
           Rscript -e 'x <- rcmdcheck::rcmdcheck(path=commandArgs(TRUE)[[1]], args="--as-cran", check_dir=file.path(Sys.getenv("RUNNER_TEMP"), "faissr-check"), error_on="warning"); stopifnot(!any(grepl("CPU.*elapsed", x$notes)))' "$FAISSR_ARCHIVE"
           R CMD INSTALL "$FAISSR_ARCHIVE"
+      - name: Verify Metal device admission on the two Mac runners
+        if: runner.os == 'macOS'
+        run: |
+          Rscript -e 'metal <- faissR:::nn_metal_available_cpp()
+            message("Metal KNN available: ", metal)
+            stopifnot(identical(metal, Sys.getenv("RUNNER_ARCH") == "ARM64"))'
       - name: Show installation diagnostics after a failed check
         if: failure()
         shell: bash
