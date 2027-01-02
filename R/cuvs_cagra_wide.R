@@ -127,58 +127,6 @@ cuvs_cagra_file_search <- function(params, k,
     params
 }
 
-# The caller supplies the query batch capacity admitted by the memory planner.
-cuvs_cagra_file_search_candidates <- function(k, incumbent, max_batch) {
-    incumbent <- cuvs_cagra_file_search(list(), k, incumbent)
-    stopifnot(length(max_batch) == 1L, is.finite(max_batch),
-        max_batch == floor(max_batch), max_batch >= incumbent$batch,
-        max_batch <= cuvs_cagra_max_batch_rows, length(incumbent$batch) == 1L)
-    widths <- unique(c(incumbent$width, max(1L, incumbent$width %/% 2L)))
-    queues <- unique(as.integer(pmax(k + 1L,
-        ceiling(incumbent$queue * c(1, 2 / 3, 1 / 2, 1 / 3)))))
-    batches <- unique(c(incumbent$batch, as.integer(max_batch)))
-    expand.grid(width = widths, queue = queues, batch = batches,
-        KEEP.OUT.ATTRS = FALSE)
-}
-
-# Each candidate is measured on the same complete reference index or shards.
-# Calibration and holdout rows both use a separate exact reference.
-cuvs_cagra_select_file_search <- function(results, k, incumbent, target_recall,
-                                         minimum_speedup = 1.20) {
-    fields <- c("width", "queue", "batch")
-    incumbent <- cuvs_cagra_file_search(list(), k, incumbent)
-    stopifnot(length(incumbent$batch) == 1L,
-        length(minimum_speedup) == 1L, is.finite(minimum_speedup),
-        minimum_speedup > 1, all(c(fields, "seconds", "status",
-            "calibration_recall", "holdout_recall") %in% names(results)))
-    target <- normalize_hnsw_target_recall(target_recall)
-    calibration <- results$calibration_recall
-    holdout <- results$holdout_recall
-    valid <- which(results$status == "success" & is.finite(results$seconds) &
-        results$seconds > 0 & is.finite(calibration) & calibration >= 0 &
-        calibration <= 1 & is.finite(holdout) & holdout >= 0 & holdout <= 1)
-    success <- results[valid, , drop = FALSE]
-    same <- Reduce(`&`, lapply(fields, function(field)
-        success[[field]] == incumbent[[field]]))
-    baseline <- success[which(same), , drop = FALSE]
-    if (nrow(baseline) != 1L) {
-        return(list(params = incumbent, status = "baseline_unverified"))
-    }
-    success$recall <- pmin(success$calibration_recall, success$holdout_recall)
-    qualifies <- success$recall > target &
-        success$seconds <= baseline$seconds / minimum_speedup
-    eligible <- success[qualifies, , drop = FALSE]
-    if (!nrow(eligible)) {
-        status <- if (min(baseline$calibration_recall,
-            baseline$holdout_recall) > target) "incumbent_kept" else
-            "target_unverified"
-        return(list(params = incumbent, status = status))
-    }
-    result <- select_tuning_result(eligible, incumbent, target, fields)
-    result$params <- cuvs_cagra_file_search(list(), k, result$params)
-    result
-}
-
 cuvs_cagra_file_limits <- function(host, device) {
     if (is.null(device)) return(host)
     c(ram = unname(host), vram = unname(device))

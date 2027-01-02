@@ -44,33 +44,19 @@ test_that("file CAGRA queries an external row view with shard-local IDs", {
     expect_true(changed$index_reused)
 })
 
-test_that("file CAGRA only advances verified speed and recall improvements", {
-    incumbent <- list(width = 6L, queue = 384L, batch = 256L)
-    grid <- cuvs_cagra_file_search_candidates(128L, incumbent, 768L)
-    expect_true(all(grid$queue > 128L))
-    expect_equal(sort(unique(grid$width)), c(3L, 6L))
-    expect_equal(sort(unique(grid$batch)), c(256L, 768L))
-    wide <- cuvs_cagra_file_search_candidates(128L, incumbent, 4096L)
-    expect_equal(sort(unique(wide$batch)), c(256L, 4096L))
-    expect_error(cuvs_cagra_file_search_candidates(128L, incumbent, 4097L))
-
-    rows <- data.frame(width = c(6L, 3L, 3L, 3L),
-        queue = c(384L, 256L, 192L, 129L), batch = c(256L, 768L, 768L, 768L),
-        status = c("success", "success", "success", "failed"),
-        seconds = c(2, 1.5, 1, 0.5),
-        calibration_recall = c(.999, .995, .997, .999),
-        holdout_recall = c(.998, .994, .990, .999))
-    tuned <- cuvs_cagra_select_file_search(rows, 128L, incumbent, .99)
-    expect_identical(tuned$status, "target_met")
-    expect_identical(tuned$params, list(width = 3L, queue = 256L, batch = 768L))
-    expect_identical(cuvs_cagra_select_file_search(rows, 128L, incumbent, .95)
-        $params$queue, 192L)
-    expect_identical(cuvs_cagra_select_file_search(rows, 128L, incumbent, .99,
-        minimum_speedup = 1.5)$status, "incumbent_kept")
-    expect_identical(cuvs_cagra_select_file_search(rows[-1L, ], 128L,
-        incumbent, .99)$status, "baseline_unverified")
-    expect_error(cuvs_cagra_file_search(list(), 128L,
-        list(width = 3L, queue = 128L, batch = 768L)), "Invalid CUDA CAGRA")
+test_that("file CAGRA preserves the selected settings and checks bounds", {
+    params <- list(width = 3L, queue = 256L, batch = 768L)
+    expect_identical(cuvs_cagra_file_search(params, 128L, NULL), params)
+    for (batch in c(1L, 768L, 4096L)) {
+        params$batch <- batch
+        expect_identical(cuvs_cagra_file_search(list(), 128L, params), params)
+    }
+    for (bad in list(list(queue = 128L), list(batch = 4097L),
+            list(width = 0L), list(width = 1.5), list(queue = NA_real_))) {
+        search <- utils::modifyList(params, bad)
+        expect_error(cuvs_cagra_file_search(list(), 128L, search),
+            "Invalid CUDA CAGRA")
+    }
 })
 
 test_that("multi-device file CAGRA uses the admitted profile", {

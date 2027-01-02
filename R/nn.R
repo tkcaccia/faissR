@@ -10836,15 +10836,6 @@ cuvs_nndescent_params <- function(
     )
 }
 
-cuvs_nndescent_threshold <- function() {
-    value <- faissr_option("cuvs_nndescent_threshold", 50000L)
-    value <- faissr_quiet_warning(as.integer(value))
-    if (length(value) != 1L || is.na(value) || !is.finite(value)) {
-        value <- 50000L
-    }
-    as.integer(max(2L, value))
-}
-
 require_cuvs_backend <- function(label = "cuVS") {
     if (isTRUE(cuvs_available())) {
         return(invisible(TRUE))
