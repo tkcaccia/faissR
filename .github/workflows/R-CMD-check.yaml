@@ -103,6 +103,7 @@ jobs:
         run: |
           Rscript -e 'library(faissR); stopifnot(faiss_available()); x <- matrix(rnorm(240), 40); z <- nn(x, k=3, method="exact", backend="cpu", n_threads=1); stopifnot(identical(dim(z$indices), c(40L, 3L)))'
           if Rscript -e 'quit(status=if (requireNamespace("Biobase", quietly=TRUE)) 0L else 1L)'; then
+            bash .github/scripts/restore-publication.sh
             FAISSR_JSS_MODE=compact \
             FAISSR_JSS_DERIVED_DIR="$RUNNER_TEMP/jss-compact" \
             Rscript manuscript/jss/replication_article.R
@@ -153,6 +154,7 @@ jobs:
           extra-packages: any::openssl
       - name: Verify archive and rebuild reported tables
         run: |
+          bash .github/scripts/restore-publication.sh
           FAISSR_JSS_MODE=archive \
           FAISSR_JSS_DERIVED_DIR="$RUNNER_TEMP/jss-archive" \
           Rscript manuscript/jss/replication_article.R

@@ -1,0 +1,57 @@
+url: https://tkcaccia.github.io/faissR/
+destination: _site
+llm-docs: false
+
+template:
+  bootstrap: 5
+
+navbar:
+  structure:
+    left: [intro, reference, articles, news]
+    right: [github]
+
+home:
+  title: faissR
+  description: >-
+    Find nearest neighbours, predict labels and cluster dense data in R.
+    Use FAISS on the CPU or a supported GPU backend.
+
+articles:
+  - title: Get started
+    navbar: ~
+    contents:
+      - faissR
+      - installation
+
+reference:
+  - title: Find neighbours
+    desc: Search a matrix, reuse an index or work with neighbours on a GPU.
+    contents:
+      - nn
+      - nn_gpu
+      - gpu_knn_to_host
+      - candidate_knn
+      - hnsw_tune
+      - predict.faissR_hnsw_tuning
+  - title: Predict and cluster
+    contents:
+      - knn
+      - predict.faissR_knn_model
+      - print.faissR_knn_model
+      - fast_kmeans
+      - summary.faissR
+  - title: Inspect the installation
+    desc: Check which methods, metrics and backends are available on this computer.
+    contents:
+      - backend_info
+      - nn_capabilities
+      - nn_metric_preflight
+      - faissR_backend
+      - faiss_available
+      - faiss_gpu_available
+      - cuda_available
+      - cuvs_available
+  - title: Package and native interface
+    contents:
+      - faissR-package
+      - faissR-c-api

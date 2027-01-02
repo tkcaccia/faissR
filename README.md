@@ -1,35 +1,51 @@
 # faissR
 
-**Home** |
-[Installation](https://github.com/tkcaccia/faissR/blob/main/docs/installation.md) |
-[Implementation](https://github.com/tkcaccia/faissR/blob/main/docs/implementation.md) |
-[Examples](https://github.com/tkcaccia/faissR/blob/main/docs/examples.md) |
-[Benchmarks](https://github.com/tkcaccia/faissR/blob/main/docs/benchmarks.md) |
-[Autotuning](https://github.com/tkcaccia/faissR/blob/main/docs/autotuning.md) |
-[API](https://github.com/tkcaccia/faissR/blob/main/docs/usage-api.md) |
-[NN Methods](https://github.com/tkcaccia/faissR/blob/main/docs/nn-methods.md) |
-[Backends](https://github.com/tkcaccia/faissR/blob/main/docs/backend-capabilities.md) |
-[References](https://github.com/tkcaccia/faissR/blob/main/docs/references.md) |
-[JSS Manuscript](https://github.com/tkcaccia/faissR/blob/main/manuscript/jss/README.md)
+`faissR` provides nearest-neighbour search, kNN prediction and k-means
+clustering for dense data in R. It uses [FAISS](https://faiss.ai/) on the
+CPU. GPU support depends on the search method and the installed libraries.
+
+[Get started](https://tkcaccia.github.io/faissR/articles/faissR.html) ·
+[Installation](https://tkcaccia.github.io/faissR/articles/installation.html) ·
+[Function reference](https://tkcaccia.github.io/faissR/reference/) ·
+[Backend support](docs/backend-capabilities.md) ·
+[Benchmarks](docs/benchmarks.md)
+
+## Find the five nearest neighbours of each flower
+
+```r
+library(faissR)
+
+x <- scale(as.matrix(iris[, 1:4]))
+neighbours <- nn(x, k = 5, method = "exact", backend = "cpu", exclude_self = TRUE)
+neighbours$indices[1:3, ]
+```
+
+The rows of `neighbours$indices` correspond to the input flowers.
+Each entry is the row number of another flower, ordered by distance.
+To reuse a neighbour graph for t-SNE or UMAP, see
+[fastEmbedR](https://tkcaccia.github.io/fastEmbedR/).
+
+## Choosing an index
+
+Start with [search methods](docs/nn-methods.md) and
+[recall calibration](docs/autotuning.md). For the full set of guides,
+including examples and implementation details, see the
+[documentation index](docs/README.md).
 
 Numbered citations in this README refer to the bibliography in
 [References](https://github.com/tkcaccia/faissR/blob/main/docs/references.md).
 
-The Journal of Statistical Software article and replication sources are in
-[`manuscript/jss`](https://github.com/tkcaccia/faissR/blob/main/manuscript/jss/README.md).
+The [faissR article, supplement and replication files](https://github.com/tkcaccia/faissR/tree/2eb68be53dc4587628d855b6e2f66df5c5889a35/manuscript/jss)
+are preserved together at a fixed revision. See the
+[replication guide](https://github.com/tkcaccia/faissR/blob/main/docs/benchmarks.md#reproduce-the-faissr-article)
+to run the examples or verify the archived tables.
 Reported comparisons include
 completed matched-node experiments with seven R interfaces; timings are
 conditional on the recorded configurations, recall screen, and workload.
 
-`faissR` provides native nearest-neighbour search, kNN models, and k-means for
-R workflows that need mandatory
-[FAISS](https://faiss.ai/index.html) support and optional NVIDIA CUDA/RAPIDS
-acceleration [1-3,13-16]. The package is intended for CRAN-style source
-installation: FAISS is required for functional builds, while CUDA and RAPIDS cuVS are
-optional for CPU-only builds. A machine without CUDA can
-still install the package from source and use the CPU/FAISS functionality. For
-NVIDIA GPU users, the GPU stack should be requested explicitly so missing CUDA
-or RAPIDS libraries are fatal rather than silently producing a CPU-only build.
+A functional build requires FAISS. The CPU build needs neither CUDA nor
+RAPIDS cuVS [1-3,13-16]. Request the NVIDIA GPU stack explicitly during
+installation if a missing GPU library should stop the build.
 
 `target_recall` selects one of three calibration-informed tiers: 0.90,
 0.95, or 0.99. The reported calibration and independent-query experiments use
@@ -688,16 +704,6 @@ test machine. faissR does not vendor this cuVS patch or silently fall back to
 CPU; affected users should update to a cuVS release containing the fix or build
 cuVS with the patch. See the copy-ready upstream report in
 [cuVS shared-memory notes](https://github.com/tkcaccia/faissR/blob/main/docs/cuvs-nndescent-shared-memory-issue.md).
-
-## Quick Example
-
-```r
-library(faissR)
-
-x <- scale(as.matrix(iris[, 1:4]))
-nn_res <- nn(x, k = 15, backend = "cpu", metric = "euclidean", n_threads = 4)
-nn_res$indices[1:3, 1:5]
-```
 
 ## License
 

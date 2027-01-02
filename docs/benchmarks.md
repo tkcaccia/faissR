@@ -984,3 +984,30 @@ Rscript benchmark_scripts/benchmark_kmeans.R \
   --cycles=10 \
   --ari_tolerance=0.01
 ```
+
+## Reproduce the faissR article
+
+The [publication revision](https://github.com/tkcaccia/faissR/tree/2eb68be53dc4587628d855b6e2f66df5c5889a35)
+contains the original sources, checksum ledgers, data summaries and analysis
+scripts for the independent faissR study. The published timings belong to the
+versions recorded with each experiment. A new compact example tests the
+installed package.
+
+In a fresh clone with a working CPU installation of faissR and Biobase, run
+
+```sh
+bash .github/scripts/restore-publication.sh
+FAISSR_JSS_MODE=compact FAISSR_JSS_DERIVED_DIR=output/compact \
+  Rscript manuscript/jss/replication_article.R
+FAISSR_JSS_MODE=archive FAISSR_JSS_DERIVED_DIR=output/archive \
+  Rscript manuscript/jss/replication_article.R
+```
+
+The script extracts the checksummed article inputs from Git history. In a
+shallow clone it fetches the public revision first. It refuses to overwrite
+an existing manuscript directory. The archive analysis verifies the evidence
+snapshot before extraction. Each mode writes a separate `sessionInfo.txt`.
+Neither package installation nor ordinary searches require the archive.
+
+For the typeset article, optional Word tools and historical launchers, use a
+separate checkout of the [complete publication revision](https://github.com/tkcaccia/faissR/tree/2eb68be53dc4587628d855b6e2f66df5c5889a35/manuscript/jss).

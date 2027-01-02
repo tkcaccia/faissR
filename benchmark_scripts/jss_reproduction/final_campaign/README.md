@@ -69,15 +69,16 @@ Held-out validation must never be reused to alter tuning policies.
 
 ## Focused CPU automatic-selector validation
 
-If the main held-out campaign contains partial CPU `method = "auto"` workers,
-run `resume/submit_cpu_auto_validation.sh`. Its preparation audit distinguishes
-attempted, successful, failed, and absent rows. Timeout and failure records
-remain prespecified validation outcomes and are not retried until successful.
-The launcher imports the latest recorded outcome for each existing replicate
-and submits only genuinely absent CPU-auto dataset/metric shards.
+The [historical recovery tools](https://github.com/tkcaccia/faissR/tree/2eb68be53dc4587628d855b6e2f66df5c5889a35/benchmark_scripts/jss_reproduction/final_campaign/resume)
+record how the campaign recovered missing CPU jobs. They distinguish attempted,
+successful, failed and absent rows. The analysis retains failures and timeouts.
+These site-specific scripts are unnecessary for reanalysis of saved results.
 
-After those jobs finish, submit
-`analysis/run_held_out_analysis_cpu12.sh`. The analysis consolidates
+The source ledger describes the original campaign. For the twelve shell
+launchers listed under `resume/`, the [recorded source revision](https://github.com/tkcaccia/faissR/tree/bae2aae2974034a7097ffa7a1ceae4e3dabb5430/benchmark_scripts/jss_reproduction/final_campaign/resume)
+matches all twelve digests. Three launchers changed subsequently.
+
+The existing `analysis/run_held_out_analysis_cpu12.sh` consolidates
 worker-level retries by validation cell, retains the latest failure when no
 success exists, and generates both held-out and CPU leave-one-dataset-out
 selector reports.

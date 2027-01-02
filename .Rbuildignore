@@ -53,3 +53,6 @@
 ^mnist70k_knn_predict_speed.*[.]csv$
 ^AGENTS\.md$
 ^cran-comments[.]md$
+^_pkgdown[.]yml$
+^pkgdown$
+^_site$
