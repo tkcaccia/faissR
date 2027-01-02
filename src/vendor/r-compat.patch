@@ -488,6 +488,43 @@
      delete[] perm2;
  }
  
+@@ -282,5 +282,4 @@
+         double t1 = getmillisecs();
+-#pragma omp master
+-        {
++        if (rank == 0) {
+             // compute cumulative sum
+             for (size_t i = 0; i < vmax; i++) {
+@@ -312,5 +311,4 @@
+-#pragma omp master
+-        { // shift back lims
++        if (rank == 0) { // shift back lims
+             for (size_t i = vmax; i > 0; i--) {
+                 lims[i] = lims[i - 1];
+             }
+@@ -511,5 +509,4 @@
+-#pragma omp master
+-        {
++        if (rank == 0) {
+             // compute cumulative sum
+             for (size_t i = 0; i < nbucket; i++) {
+                 lims[i + 1] += lims[i];
+@@ -556,5 +553,4 @@
+-#pragma omp master
+-            {
++            if (rank == 0) {
+                 if (verbose >= 1) {
+                     printf("ROUND %d n_to_write=%zd\n", round, n_to_write);
+                 }
+--- a/faiss/utils/utils.cpp
++++ b/faiss/utils/utils.cpp
+@@ -177,5 +177,5 @@
+         if (!fgets(buf, 256, f))
+             break;
+-        if (sscanf(buf, "VmRSS: %ld kB", &sz) == 1)
++        if (sscanf(buf, "VmRSS: %zu kB", &sz) == 1)
+             break;
+     }
 --- a/faiss/utils/WorkerThread.cpp
 +++ b/faiss/utils/WorkerThread.cpp
 @@ -29,7 +29,7 @@

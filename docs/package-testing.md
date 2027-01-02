@@ -14,7 +14,7 @@ another R source package, omit its optional fourth argument and provide that
 package's dependencies in a separate library. The matrix wrappers and
 `dependencies.R` select the faissR profile.
 
-The native targets are macOS arm64 and Windows x64. Linux distributions run as
+The native targets are macOS arm64, macOS x86_64 and Windows x64. Linux distributions run as
 read-only Singularity images on the same Linux kernel. This tests distribution
 libraries and compilers, not different kernels. Windows ARM64 and CUDA are not
 covered by a CPU pass. Never silently substitute a diagnostic build for FAISS.

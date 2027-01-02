@@ -195,9 +195,16 @@ dependencies. The faissR repository contains a candidate FAISS recipe under
 x86_64 recipe builds before it is proposed for the shared builder. `configure`
 detects recipe prefixes under `/opt/R/arm64` or `/opt/R/x86_64` automatically.
 
-A source build outside that environment must provide compatible FAISS and
-OpenMP installations without asking `configure` to modify the system. Set
-`FAISS_HOME` and `LIBOMP_HOME`, or use `INCLUDE_DIR` and `LIB_DIR` for FAISS:
+For a source build with CRAN R and its supported Xcode toolchain, the
+bundled FAISS build looks for the [OpenMP runtime supplied with
+R](https://mac.r-project.org/openmp/) in `R_HOME/lib`. If `R_HOME/include`
+lacks `omp.h`, it uses the included LLVM OpenMP 19.1.5 header. The
+installer compiles and loads a test before building FAISS. It never
+installs a runtime or changes the system. Use a compatible R toolchain
+and runtime together, especially when changing Xcode versions.
+
+To select separate installations, set `FAISS_HOME` and `LIBOMP_HOME`,
+or use `INCLUDE_DIR` and `LIB_DIR` for FAISS:
 
 ```sh
 FAISS_HOME=/path/to/faiss \
@@ -206,8 +213,7 @@ FAISSR_REQUIRE_FAISS=1 \
 R CMD INSTALL .
 ```
 
-If FAISS is visible through `pkg-config` and OpenMP is in the R toolchain
-prefix, explicit variables may not be needed. Validate with:
+Check the installed backends in R.
 
 ```r
 library(faissR)

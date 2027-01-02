@@ -1,5 +1,10 @@
 # faissR 0.1.3
 
+- Use the OpenMP runtime shipped with CRAN R on macOS even when R
+  omits the header. Check the runtime during installation. Fix the
+  bundled FAISS format and OpenMP warnings and require registered
+  symbol objects for native calls.
+
 - Limit device queries to the hardware needed by each call. CPU model
   selection no longer probes GPUs, and CUDA model selection respects
   the process visibility mask.

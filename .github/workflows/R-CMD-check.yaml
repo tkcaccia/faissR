@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     env:
       R_KEEP_PKG_SOURCE: yes
@@ -122,18 +122,12 @@ jobs:
           echo "FAISS_HOME=/tmp/faiss" >> "$GITHUB_ENV"
           echo "FAISSR_FAISS_SOURCE=system" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/tmp/faiss/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Install macOS native toolchain
+      - name: Check R-provided macOS OpenMP without a custom prefix
         if: runner.os == 'macOS'
         run: |
-          brew install libomp gcc
-          echo "FAISSR_FAISS_SOURCE=bundled" >> "$GITHUB_ENV"
-          omp_prefix="$RUNNER_TEMP/faissr-r-libomp"
-          mkdir -p "$omp_prefix/lib"
-          ln -s "$(brew --prefix libomp)/include" "$omp_prefix/include"
           test -f "$(R RHOME)/lib/libomp.dylib"
-          ln -s "$(R RHOME)/lib/libomp.dylib" \
-            "$omp_prefix/lib/libomp.dylib"
-          echo "LIBOMP_HOME=$omp_prefix" >> "$GITHUB_ENV"
+          test -z "${LIBOMP_HOME:-}${FAISSR_LIBOMP_HOME:-}"
+          echo "FAISSR_FAISS_SOURCE=bundled" >> "$GITHUB_ENV"
       - name: Record toolchain
         run: |
           R --version
@@ -288,16 +282,10 @@ jobs:
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           needs: check
-      - name: Install native toolchain
+      - name: Check R-provided OpenMP
         run: |
-          brew install libomp gcc
-          omp_prefix="$RUNNER_TEMP/faissr-r-libomp"
-          mkdir -p "$omp_prefix/lib"
-          ln -s "$(brew --prefix libomp)/include" "$omp_prefix/include"
           test -f "$(R RHOME)/lib/libomp.dylib"
-          ln -s "$(R RHOME)/lib/libomp.dylib" \
-            "$omp_prefix/lib/libomp.dylib"
-          echo "LIBOMP_HOME=$omp_prefix" >> "$GITHUB_ENV"
+          test -z "${LIBOMP_HOME:-}${FAISSR_LIBOMP_HOME:-}"
       - name: Build source archive and install privately
         run: |
           R --version

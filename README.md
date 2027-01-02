@@ -490,9 +490,10 @@ the [cross-platform test lab](https://github.com/tkcaccia/faissR/blob/main/docs/
 Functional and
 diagnostic-only results are reported separately.
 
-For a macOS source build outside the binary-builder environment, point
-`FAISS_HOME` and `LIBOMP_HOME` at compatible installations. An already-active
-conda/mamba environment is one possible local prefix:
+On macOS, the bundled FAISS build uses the OpenMP runtime supplied by
+CRAN R. If the R installation lacks `omp.h`, the package provides the
+LLVM header. To choose an existing alternative installation explicitly,
+set `FAISS_HOME` and `LIBOMP_HOME`. For example, in a conda environment:
 
 ```sh
 conda install -c conda-forge faiss-cpu libomp

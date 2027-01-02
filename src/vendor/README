@@ -32,6 +32,10 @@ r-compat.patch is applied only to the extracted package-local build tree:
   configure probe checks all four quantizer families after linking.
 - Parallel sorting uses OpenMP active-level controls instead of the deprecated
   nested-parallelism API and restores the caller's previous setting.
+  Bucket sorting uses the existing thread rank instead of the deprecated
+  OpenMP master directive. Only the primary thread runs those blocks, with
+  the same barriers as upstream.
+- The Linux memory probe reads the resident size with the size_t format.
 - Header-only emulated SIMD helpers are inline; MinGW alignment uses standard
   alignas, a spurious leading fallthrough annotation is removed, and NSG index
   deserialization uses exhaustive conditional construction.
@@ -63,3 +67,14 @@ explicit diagnostic-only test, never as an automatic substitute for FAISS.
 
 The generated build/ directory is removed by cleanup and excluded from the
 source package. No precompiled library is shipped in the source archive.
+
+OpenMP header for macOS
+=======================
+
+When CRAN R supplies libomp.dylib without omp.h, configure uses the
+unmodified LLVM OpenMP 19.1.5 header from usr/local/include/omp.h in
+https://mac.r-project.org/openmp/openmp-19.1.5-darwin20-Release.tar.gz
+Archive SHA256: b5cb9ea68b217f165f84e0d1aef115b11524ba5513c14517da52fc40e61ef4ea
+Header SHA256: 753099434038a0ce103078b86f1b24e09254fe07f38db43f640a3c79c8495f8c
+License: https://github.com/llvm/llvm-project/blob/llvmorg-19.1.5/openmp/LICENSE.TXT
+A copy is in inst/LLVM-OPENMP-LICENSE. No LLVM runtime is bundled.

@@ -739,7 +739,7 @@ extern "C" int faissR_c_api_version_impl() {
 
 // [[Rcpp::init]]
 void register_faissR_ccallables(DllInfo *dll) {
-  (void) dll;
+  R_forceSymbols(dll, TRUE);
   R_RegisterCCallable("faissR", "faissR_cuda_anchor_borrow_v1",
     (DL_FUNC) &faissR_cuda_anchor_borrow_v1);
   R_RegisterCCallable(

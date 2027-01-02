@@ -59,9 +59,9 @@ to require an installed library. The corresponding environment variable is
 * **Linux CPU CI definition:** Ubuntu with the current R release,
     FAISS 1.14.3 built from source, and the hosted GCC/GFortran toolchain
     recorded by the job.
-* **macOS CPU CI definition:** macOS with the current R release,
-    static FAISS supplied through an R-macos recipe prefix, and the hosted
-    clang/GFortran toolchain recorded by the job.
+* **macOS CPU CI definition:** Apple Silicon and Intel runners with the
+    current R release, bundled static FAISS, R's OpenMP runtime and the
+    hosted Clang and GNU Fortran toolchain recorded by the job.
 
 The CI rows describe tracked workflows. They become release evidence only
 after the corresponding hosted jobs complete successfully.
@@ -129,19 +129,15 @@ for provider-specific thread controls.
 
 # macOS CPU-only installation
 
-CRAN macOS binary builders use the
-[R-macos recipes](https://github.com/R-macos/recipes) system for static native
-dependencies. faissR's `configure` detects `/opt/R/arm64` and
-`/opt/R/x86_64`. The repository contains a candidate FAISS recipe that must
-pass the upstream arm64 and x86_64 recipe builds before being claimed as a
-CRAN-provided dependency. When no suitable static FAISS library is installed,
-the included CPU source is compiled. An R-compatible OpenMP installation is
-still required; bundling FAISS does not bundle the OpenMP runtime.
+With CRAN R, the bundled CPU build uses the OpenMP runtime in
+`R_HOME/lib`. When R omits the development header, faissR supplies
+the matching API declarations from LLVM OpenMP 19.1.5. Installation
+compiles and loads an OpenMP test before it builds FAISS. No runtime
+is included or downloaded. Use Xcode tools compatible with the
+[OpenMP runtime in R](https://mac.r-project.org/openmp/).
 
-For a source build outside a prepared binary-builder environment, point the
-package at an OpenMP prefix, and optionally an installed static FAISS prefix.
-`configure` does not invoke a
-system package manager:
+To use a different OpenMP installation or an installed static FAISS
+library, specify the prefixes explicitly.
 
 ```{bash, eval=FALSE}
 FAISS_HOME=/path/to/faiss \
@@ -269,9 +265,9 @@ native capabilities during document rendering is not an installation check.
 * **FAISS headers or library not found with `--with-faiss=system`:** no
     compatible prefix was discovered. Set `FAISS_HOME` and verify its headers
     and library, or use the default `auto` to allow the included CPU source.
-* **`omp.h` not found on macOS:** FAISS headers require an OpenMP runtime that
-    clang cannot see. Use the R-macos recipe/toolchain runtime or set
-    `LIBOMP_HOME` to a compatible prefix.
+* **OpenMP probe failure on macOS:** check the active Xcode version
+    and R installation. For a custom runtime, set `LIBOMP_HOME` to the
+    prefix containing its header and library.
 * **The package loads but `faiss_available()` is false:** this is a
     diagnostic-only artifact. Install from source with FAISS and set
     `FAISSR_REQUIRE_FAISS=1`.

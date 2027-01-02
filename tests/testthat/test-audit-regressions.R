@@ -1,3 +1,8 @@
+test_that("registered routines require symbol objects", {
+    expect_type(faiss_available_cpp(), "logical")
+    expect_false(is.loaded("_faissR_faiss_available_cpp", PACKAGE = "faissR"))
+})
+
 test_that("normalization preserves distances across finite input scales", {
     skip_if_not(faiss_available())
     set.seed(44)
