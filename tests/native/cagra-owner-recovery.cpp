@@ -82,7 +82,68 @@ void replay(int first, int count, int misses, bool next) {
   check(gathered == misses && consumed == misses && buffer.back() == ~Id(0));
 }
 
+// Count exact links up to k. The reference view is one-based in the
+// output and zero-based internally. External rows can belong to another tile.
+void duplicate_links(int workers) {
+  ExactTies index;
+  float x[]{0, 1, -0.f, 1, 0, 1, 0, 2, 4, 3, 1, 2};
+  index.build(x, 6, 2, workers, [] {});
+  Id ids[]{4, 5, 6};
+  float dist[]{1, 2, 3};
+  check(index.add(x, 0, x, 2, 3, ids, dist) == 2);
+  check(ids[0] == 2 && ids[1] == 3 && ids[2] == 4 &&
+        !dist[0] && !dist[1] && dist[2] == 1);
+  check(index.add(x, 0, x, 2, 3, ids, dist) == 0);
+  check(index.add(x, 9, x, 2, 3, ids, dist) == 1);
+  check(ids[0] == 1 && ids[1] == 2 && ids[2] == 3 && !dist[2]);
+  Id id = 4;
+  float distance = 1;
+  check(index.add(x, 1, x + 2, 2, 1, &id, &distance) == 1);
+  check(id == 1 && !distance);
+
+  // More than k matches across the interrupt polling boundary. Do not
+  // displace a previously selected tie, even when its ID is larger.
+  const Id count = 262145;
+  std::vector<float> many(count, 1.5f);
+  int polls = 0;
+  index.build(many.data(), count, 1, workers, [&] { ++polls; });
+  check(polls == 2);
+  Id z[]{6, 13, 14};
+  float scores[]{0, 4, 5};
+  check(index.add(many.data(), count - 1, many.data(), 1, 3, z, scores) == 2);
+  check(z[0] == 1 && z[1] == 2 && z[2] == 6);
+  check(index.add(many.data(), count - 1, many.data(), 1, 3, z, scores) == 0);
+
+  // Rotate a split reference before matching. Only the exact copy
+  // across the tile boundary may replace the near copy in physical IDs.
+  const float physical[]{0.1f, 1.f, std::nextafter(0.1f, 1.f), 0.1f, 2.f};
+  Id view[]{1, 2, 3, 4, 5};
+  std::rotate(view, view + 2, view + 5);
+  float tile[]{physical[view[0] - 1], physical[view[1] - 1]};
+  index.build(tile, 2, 1, workers, [] {});
+  id = 1;
+  distance = tile[0] - physical[0];
+  check(distance > 0 && view[3] == 1);
+  check(index.add(tile, 3, physical + view[3] - 1, 1, 1, &id, &distance) == 1);
+  check(view[id - 1] == 4 && distance == 0);
+
+  // Construct two different rows with the same lookup key.
+  const Id a = 0x3f800000, b = 0x3f900000, c = 0x3f810000;
+  const Id d = ((2166136261u ^ a) * 16777619u) ^
+               ((2166136261u ^ b) * 16777619u) ^ c;
+  const Id bits[]{a, c, b, d, b, d};
+  float v[6];
+  std::memcpy(v, bits, sizeof(v));
+  check(std::isfinite(v[3]));
+  index.build(v, 3, 2, workers, [] {});
+  id = 3;
+  distance = 3;
+  check(index.add(v, 0, v, 2, 1, &id, &distance) == 0);
+  check(id == 3 && distance == 3);
+}
+
 int main() {
+  for (int workers : {1, 2, 4}) duplicate_links(workers);
   static_assert(capacity == 372);
   const Id candidates[]{2, 3};
   const float positive[]{1.f, 2.f}, tie[]{0.f, 0.f};

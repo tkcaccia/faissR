@@ -196,7 +196,7 @@ inline CompactCagraStats spatial_group_fit(const SpatialSchedule& schedule,
     b.k, b.batch, g.plan.build_shard_rows_cap, threads, b.host, b.device,
     0, emit, interrupt, 0, verify, true, {true, g.plan.layout_budget_bytes},
     true, {0, g.references, input.scale, true, view.data(), b.rows, true,
-           copies > 1 ? &devices : nullptr},
+           copies > 1 ? &devices : nullptr, g.primary},
     b.profile, windows);
   for (const auto& r : ranges)
     if (r.next != r.end)

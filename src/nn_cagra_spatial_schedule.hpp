@@ -26,15 +26,8 @@ struct SpatialBudget {
 inline double spatial_cache_charge(const CompactCagraPlan& plan, int n,
                                     const SpatialBudget& b) {
   const int team = 1 + (b.workers - 1) / b.lanes;
-  const int threads = 1 + (team - 1) / b.replicas;
-  const auto extra = compact_expand::workspace_bytes(
-    plan.batch_rows, plan.shortlist, threads);
-  // Residuals and the build upload tile are never duplicated for search.
-  // compact_cached_buffers charges the complete team's seed sets once.
-  const auto search = plan.host_input_and_batch_bytes - 4.0 * b.k * team -
-    2.0 * n - 4.0 * b.columns * compact_input_tile_rows(n, b.columns);
-  return 4.0 * n * b.columns + b.replicas * extra +
-    (b.replicas - 1) * (search + compact_mib);
+  return compact_expand::cache_charge(plan, n, b.columns, b.k, team,
+                                       b.replicas);
 }
 
 // A lane retains one contiguous tile of a coarse routing group at a time.

@@ -174,7 +174,14 @@ headers and libraries discovered by `configure`.
   index and search disjoint query ranges. Independent teams can process
   different regions concurrently. Host workers rerank candidates using
   the original float32 vectors and merge the ordered results in bounded
-  blocks on disk. The graph records the selected devices, actual per-team
+  blocks on disk. When the host budget has room for 12 more bytes per
+  cached reference row, the routed search indexes exact duplicates.
+  Workers compare every float32 feature before adding a missing zero-distance
+  neighbor. They retain valid ties and exclude the query itself. Per-group
+  timings report `tie_index_bytes` (zero if unused) and `recovered_zero_links`
+  before the final merge. Replicas share the index. This check does not
+  guarantee that every positive-distance neighbor was found.
+  The graph records the selected devices, actual per-team
   memory estimates and query counts. The routed path uses at most 128
   reference tiles and does not support mid-search restart. Verify recall
   on the intended input because the search is approximate.

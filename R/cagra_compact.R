@@ -101,7 +101,8 @@ cagra_file_compact_raw_groups <- function(source, k, device_limit, target,
         device_ids = 0L, params = params, groups = groups,
         shard_rows = counts, workers = workers,
         build_and_upload_seconds = scan +
-            total("build_seconds") + total("pack_seconds"),
+            total("build_seconds") + total("pack_seconds") +
+            total("cache_stage_seconds"),
         query_seconds = total("search_seconds") + total("rerank_seconds"),
         merge_write_seconds = total("merge_write_seconds"),
         device_bytes_estimate = max(vapply(groups, "[[",

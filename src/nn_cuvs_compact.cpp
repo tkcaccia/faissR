@@ -534,7 +534,8 @@ class CompactSearch {
                           std::uint32_t reference_first,
                           const float* cached_reference,
                           const std::vector<std::unique_ptr<Shard>>& shards,
-                          CompactCagraStats& stats, bool staged) {
+                          CompactCagraStats& stats, bool staged,
+                          const compact_expand::ExactTies& ties, int primary) {
     int invalid = 0;
     const int shortlist = plan_.shortlist;
     CompactReadStats io{0, 0, true};
@@ -636,6 +637,18 @@ class CompactSearch {
       });
       missing_owners_.clear();
       stats.expansion_seconds += elapsed(start);
+    }
+    // Equal vectors route to the same primary region. Include its rows from
+    // every tile, but never repeat the lookup on another region's queries.
+    if (first < primary) {
+      const int limit = std::min(count, primary - first);
+      std::uint64_t added = 0;
+      #pragma omp parallel for num_threads(threads_) reduction(+:added)
+      for (int i = 0; i < limit; ++i)
+        added += ties.add(cached_reference, first + i,
+          query_stage_.data() + std::size_t(i) * columns_, columns_, k_,
+          out_ids_.data() + i * k_, out_scores_.data() + i * k_);
+      stats.recovered_zero_links += added;
     }
     sink(first, count, out_ids_.data(), out_scores_.data());
     return io;
@@ -844,6 +857,25 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     compact_cache_fits(plan, cache_bytes + compact_expand::workspace_bytes(
       plan.batch_rows, plan.shortlist, 1 + (threads - 1) / copies),
       host_limit, wave.reserved_view, k, threads, copies);
+  compact_expand::ExactTies ties;
+  int primary = 0;
+  if (expand) {
+    const auto bytes = ties.bytes(reference_rows);
+    const double required = compact_expand::cache_charge(plan, reference_rows,
+      columns, k, threads, copies) + bytes;
+    // Do not evict a reference tile or grow the number of search passes.
+    if (compact_cache_fits(plan, required, host_limit, wave.reserved_view,
+                           k, threads, copies)) {
+      primary = wave.primary_rows ? wave.primary_rows : reference_rows;
+      if (primary < reference_rows || primary > rows)
+        throw std::runtime_error("Invalid spatial CAGRA primary extent");
+      const auto start = Clock::now();
+      ties.build(reference_cache.data(), reference_rows, columns, threads,
+                 interrupt);
+      stats.tie_index_bytes = bytes;
+      stats.cache_stage_seconds += elapsed(start);
+    }
+  }
   source.advise(ordered_rerank ? MADV_DONTNEED : MADV_RANDOM);
   if (ordered_rerank && !wave.source_row_ids) source.avoid_readahead();
   stats.query_rows_by_device.resize(copies);
@@ -895,7 +927,7 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
         const auto io = worker.rerank(source, first, count, sink, scale, residuals,
           result.rerank_skipped_candidates, reference_first,
           reference_cache.empty() ? nullptr : reference_cache.data(), indexes,
-          result, queued);
+          result, queued, ties, primary);
         result.rerank_read_calls += io.calls;
         result.rerank_requested_bytes += io.bytes;
         result.rerank_seconds += elapsed(rerank) + recovery;
@@ -957,6 +989,7 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     stats.merged_rows += part.merged_rows;
     stats.overlapped_batches += part.overlapped_batches;
     stats.shortlist_download_bytes += part.shortlist_download_bytes;
+    stats.recovered_zero_links += part.recovered_zero_links;
     stats.owners_checked += part.owners_checked;
     stats.owners_expanded += part.owners_expanded;
     stats.owners_changed += part.owners_changed;

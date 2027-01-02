@@ -284,7 +284,8 @@ cagra_file_spatial <- function(source, k, output, target, workers,
         routing_seconds = routing, merge_seconds = merged,
         build_seconds = total("build_seconds"),
         build_and_upload_seconds = routing + scan +
-            total("build_seconds") + total("pack_seconds"),
+            total("build_seconds") + total("pack_seconds") +
+            total("cache_stage_seconds"),
         query_seconds = total("search_seconds") +
             total("rerank_and_consume_seconds"),
         merge_write_seconds = merged,

@@ -203,6 +203,8 @@ Rcpp::List spatial_multi(Rcpp::List args, bool execute) {
       _["writer_wait_seconds"] = v.output.wait_seconds,
       _["writer_pack_seconds"] = v.output.pack_seconds,
       _["writer_write_seconds"] = v.output.write_seconds,
+      _["tie_index_bytes"] = double(g.tie_index_bytes),
+      _["recovered_zero_links"] = double(g.recovered_zero_links),
       _["owners_checked"] = double(g.owners_checked),
       _["owners_expanded"] = double(g.owners_expanded),
       _["owners_changed"] = double(g.owners_changed),

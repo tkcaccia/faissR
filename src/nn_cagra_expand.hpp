@@ -3,6 +3,7 @@
 #define FAISSR_NN_CAGRA_EXPAND_HPP
 
 #include "nn_cagra_compact.hpp"
+#include <cstring>
 
 namespace faissr {
 namespace compact_expand {
@@ -18,6 +19,84 @@ inline std::size_t workspace_bytes(int batch, int width, int threads) {
   return 2 * std::size_t(batch) * sizeof(int) +
     std::size_t(threads) * (4096 + pool);
 }
+
+// All replicas share the reference cache and its optional exact-match index.
+inline double cache_charge(const CompactCagraPlan& plan, int n, int columns,
+                           int k, int team, int copies) {
+  const int threads = 1 + (team - 1) / copies;
+  const auto extra = compact_expand::workspace_bytes(
+    plan.batch_rows, plan.shortlist, threads);
+  // Residuals and the build upload tile are never duplicated for search.
+  // compact_cached_buffers charges the complete team's seed sets once.
+  const auto search = plan.host_input_and_batch_bytes - 4.0 * k * team -
+    2.0 * n - 4.0 * columns * compact_input_tile_rows(n, columns);
+  return 4.0 * n * columns + copies * extra +
+    (copies - 1) * (search + compact_mib);
+}
+
+// A duplicate can be absent from every approximate shortlist. Index the
+// cached original rows once per tile, in local ID order, before searching.
+// One vector of bucket heads and one of entries, independent of k.
+class ExactTies {
+  struct Entry { Id key, next; };
+  std::vector<Id> head;
+  std::vector<Entry> data;
+  // Canonicalize signed zero. A matching key alone never establishes equality.
+  static Id key(const float* x, int d) {
+    Id h = 2166136261u;
+    for (int j = 0; j < d; ++j) {
+      Id bits;
+      std::memcpy(&bits, x + j, sizeof bits);
+      h = (h ^ (x[j] == 0.f ? 0u : bits)) * 16777619u;
+    }
+    return h ^ (h >> 16);
+  }
+ public:
+  static std::uint64_t bytes(Id n) {
+    return std::uint64_t(n) * (sizeof(Entry) + sizeof(Id));
+  }
+  template<class Poll>
+  void build(const float* cache, Id n, int d, int workers, Poll poll) {
+    head.assign(n, n);
+    data.resize(n);
+    for (Id last = n; last;) {
+      poll();
+      const Id first = last - std::min(last, Id(262144));
+      #pragma omp parallel for schedule(static) num_threads(workers) if(workers > 1)
+      for (Id i = first; i < last; ++i)
+        data[i].key = key(cache + std::size_t(i) * d, d);
+      for (Id i = last; i-- > first;) {
+        auto& start = head[data[i].key % n];
+        data[i].next = start;
+        start = i;
+      }
+      last = first;
+    }
+  }
+  // Call in the output order of the reference view. Incoming exact ties
+  // are valid even if there are more than k. Preserve those already present.
+  int add(const float* cache, Id row, const float* x, int d, int k,
+          Id* ids, float* scores) const {
+    const Id n = static_cast<Id>(head.size());
+    if (!n || scores[k - 1] == 0) return 0;
+    const Id h = row < n ? data[row].key : key(x, d);
+    int gained = 0;
+    for (Id i = head[h % n]; i < n; i = data[i].next) {
+      if (i == row || data[i].key != h ||
+          !std::equal(x, x + d, cache + std::size_t(i) * d)) continue;
+      int at = 0;
+      while (at < k && !scores[at] && ids[at] < i + 1) ++at;
+      if (at == k || ids[at] == i + 1) continue;
+      std::move_backward(ids + at, ids + k - 1, ids + k);
+      std::move_backward(scores + at, scores + k - 1, scores + k);
+      ids[at] = i + 1;
+      scores[at] = 0;
+      ++gained;
+      if (scores[k - 1] == 0) break;
+    }
+    return gained;
+  }
+};
 
 // Only the owner's own shard can be expected to find the query itself.
 // A zero-distance tie can legitimately displace the query from the list.

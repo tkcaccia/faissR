@@ -298,6 +298,7 @@ struct CompactCagraStats {
   std::uint64_t merged_rows = 0, overlapped_batches = 0;
   std::uint64_t shortlist_download_bytes = 0;
   std::vector<int> query_rows_by_device{};
+  std::uint64_t tie_index_bytes = 0, recovered_zero_links = 0;
   const char* candidate_order() const {
     return cached_reference_bytes ? "cached_reference" : "in_place_radix";
   }
@@ -317,6 +318,7 @@ struct CompactReferenceWave {
   int physical_rows = 0;
   bool reserved_view = false;
   const std::vector<int>* devices = nullptr;
+  int primary_rows = 0;  // Rotated, split regions can extend past the cache.
 };
 
 

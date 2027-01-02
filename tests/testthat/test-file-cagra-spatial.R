@@ -79,6 +79,9 @@ test_that("virtual CUDA partitions match physically packed reference rows", {
     streamed <- fit(canonical, view, TRUE)
     expect_true(streamed$details$file_row_view)
     expect_equal(streamed$details$cached_reference_bytes, 512 * 12 * 4)
+    expect_equal(regular$details$tie_index_bytes, 0)
+    expect_equal(streamed$details$tie_index_bytes, 512 * 12)
+    expect_equal(streamed$details$recovered_zero_links, 0)
     expect_equal(streamed$graph, regular$graph, tolerance = 1e-7)
 })
 

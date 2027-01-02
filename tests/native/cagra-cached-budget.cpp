@@ -21,6 +21,7 @@ int main() {
   }
   for (int k : {INT_MIN, -1, 0, 1024, INT_MAX})
     rejects([&] { compact_seed_bits(k); });
+  check(compact_expand::ExactTies::bytes(INT_MAX) == 12ULL * INT_MAX);
   const double gib = 1024 * compact_mib;
   constexpr int k = 30, n = 8192, d = 96, threads = 8;
   const auto make = [=](bool ordered, bool bounded, int batch) {
@@ -57,6 +58,11 @@ int main() {
       spatial_cache_charge(p,n,b);
     check(actual == p.host_input_and_batch_bytes - seed + sets + cache +
       copies*expansion + (copies-1)*per_copy);
+    const auto ties = compact_expand::ExactTies::bytes(n);
+    const auto wanted = spatial_cache_charge(p, n, b) + ties;
+    const auto total = actual + ties + 256 * compact_mib;
+    check(compact_cache_fits(p, wanted, total, true, k, threads, copies));
+    check(!compact_cache_fits(p, wanted, total - 1, true, k, threads, copies));
     const auto small = make(true,true,1);
     check(compact_cached_buffers(small,k,threads,copies) ==
       small.host_input_and_batch_bytes - seed + copies*512);
