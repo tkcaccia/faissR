@@ -1680,17 +1680,14 @@ struct QueryIvfParamsHost {
   std::uint32_t n_reference, n_query, p, qdim, nlist, nprobe, k;
 };
 
-// These kernels use 32 lanes per SIMD group and shared CPU/GPU buffers.
-// A default Metal device also exists on Macs outside that hardware family.
+// Match fastEmbedR's native Apple Silicon build. Virtual Apple GPUs can
+// provide 32-lane execution without reporting an Apple GPU family number.
 id<MTLDevice> new_knn_device() {
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 110000
-  if (@available(macOS 11.0, *)) {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if ([device supportsFamily:MTLGPUFamilyApple7]) return device;
-    [device release];
-  }
-#endif
+#if defined(__arm64__) || defined(__aarch64__)
+  return MTLCreateSystemDefaultDevice();
+#else
   return nil;
+#endif
 }
 
 id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device,
@@ -1785,7 +1782,9 @@ MetalKnnState& metal_knn_state() {
     return state;
   }
   state.device = new_knn_device();
-  if (state.device == nil) Rcpp::stop("Metal KNN requires an Apple GPU (family 7 or later).");
+  if (state.device == nil) {
+    Rcpp::stop("Metal KNN requires a Metal-enabled macOS build on Apple Silicon.");
+  }
   state.queue = [state.device newCommandQueue];
   MTLCompileOptions* options = metal_knn_compile_options();
   NSError* error = nil;
