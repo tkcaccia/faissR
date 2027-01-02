@@ -68,24 +68,27 @@ MetalTiledPlan metal_cagra_tiled_plan(id<MTLDevice> device, std::uint32_t rows,
   return {plan.tile_rows, static_cast<double>(plan.bytes)};
 }
 
+// The input-range pass must preserve NaN and infinity tests. A recent
+// SDK can still target systems that predate the mathMode property.
+void metal_tiled_safe_math(MTLCompileOptions* options) {
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+  if (@available(macOS 15.0, *)) {
+    [options setMathMode:MTLMathModeSafe];
+    return;
+  }
+#endif
+#if !defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED < 150000
+  [options setFastMathEnabled:NO];
+#endif
+}
+
 struct MetalTiledPipelines {
   id<MTLComputePipelineState> route, range, gather, sample, join, update, merge;
 
   explicit MetalTiledPipelines(id<MTLDevice> device) {
     NSError* error = nil;
     auto* options = [[MTLCompileOptions alloc] init];
-    // Keep infinity and NaN tests valid in the input-range pass.
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    if (@available(macOS 15.0, *)) {
-      [options setMathMode:MTLMathModeSafe];
-    } else
-#endif
-    {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      [options setFastMathEnabled:NO];
-#pragma clang diagnostic pop
-    }
+    metal_tiled_safe_math(options);
     [options setLanguageVersion:MTLLanguageVersion3_0];
     auto library = [[device newLibraryWithSource:[NSString stringWithUTF8String:kMetalTiledSource]
       options:options error:&error] autorelease];

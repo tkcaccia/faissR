@@ -1,58 +1,37 @@
-## Resubmission of faissR 0.1
+# faissR 0.1.3 release preparation
 
-The initial-submission version remains 0.1.
+This update to faissR 0.1 adds native interfaces used by fastEmbedR
+0.2.0. Submit faissR first. Confirm that a clean installation from
+CRAN provides those interfaces before submitting fastEmbedR.
 
-### CPU-time corrections
+## Build and system requirements
 
-Small examples and vignette calculations now explicitly request one search
-worker. Tests use the same budget, including internal helper calls and child R
-processes; explicit two-thread correctness tests remain enabled. The test entry
-point restores prior BLAS, OpenMP and environment settings, including on failure.
-RhpcBLASctl is suggested for controlling the independent numerical-library pool
-in tests and vignette rendering. Normal search-thread defaults are unchanged.
+The package uses C++20, GNU make, OpenMP and complete LP64 BLAS and
+LAPACK libraries. On Unix it also requires a Fortran compiler. It can
+link to a compatible installed FAISS or compile the bundled CPU source.
+The installation does not replace FAISS, change numerical libraries or
+install a GPU driver. GPU libraries are optional. A diagnostic build
+without FAISS does not count as a functional CPU installation.
 
-Native float32 validation and matrix-layout conversion now have explicit thread
-budgets; small buffers are processed serially. Recall diagnostics also request
-one worker. Numerical and metadata regression tests exercise these changes.
+On macOS, the input validation kernel for tiled search must preserve
+infinite and missing values. The compilation options select safe math
+on macOS 15 and later. Builds that support older systems disable fast
+math there using the API available on those systems.
 
-### Validation
+## Checks for the release archive
 
-The source archive is 1,583,854 bytes. SHA256:
+1. Build one source archive in a clean checkout and record its SHA-256.
+   Use that same archive for the release checks on Linux, macOS and
+   Windows. Follow the [package testing guide](docs/package-testing.md).
+2. Run the examples, tests and both vignettes with the requested CPU
+   limits. Inspect the notes and record the compiler, numerical libraries
+   and backend that actually ran. Check both system and bundled FAISS.
+3. Exercise optional GPU capabilities separately on supported hardware.
+   A clean CPU check alone cannot validate CUDA, cuVS or Metal.
+4. Record the final archive hash, platform results and explanations of
+   remaining notes before submission. GitHub Actions checks of individual
+   commits are linked from the [workflow history](https://github.com/tkcaccia/faissR/actions).
 
-    14a1fdc5df188c9082297e4e82fadc91380acb46e975394607625bd92508edec
-
-Four functional profiles completed R CMD check --as-cran with zero errors,
-zero warnings and no CPU-timing NOTEs:
-
-- macOS arm64: tests used 16 CPU seconds over 20 elapsed seconds.
-- Ubuntu 24.04, GCC/GFortran: 23 CPU seconds over 22 elapsed seconds.
-- Debian R-devel, Clang/Flang 23 and libc++: 21 CPU seconds over 20 elapsed.
-- Windows x64, Rtools: tests completed in 97 elapsed seconds.
-
-Every profile ran examples, unit tests, independent-reference search smoke
-tests, both evaluated vignettes, incoming checks, and PDF/HTML manual checks.
-All suggested dependencies were present. The example, test and vignette
-CPU-to-elapsed thresholds were explicitly enabled at 2.5. The final check
-environment left OpenMP unrestricted and selected one BLAS worker before
-starting R. A retained fully uncapped control showed that even a `1 + 1`
-vignette could trigger excess CPU use during BLAS startup on the high-core
-Linux image. Timing NOTEs were not exempted from the checker.
-
-The new-submission NOTE is expected. The R-hub Clang image additionally reports
-its inherited -Wp,-D_FORTIFY_SOURCE=3 flag; this is recorded as a toolchain NOTE.
-Raw upstream FAISS signedness diagnostics and macOS duplicate Fortran-runtime
-link diagnostics remain visible and are audited separately from R check
-WARNINGs. Warning flags were not disabled.
-
-### Native installation
-
-The previously corrected configure logic continues to compile/load an OpenMP
-probe and reuse the successful flags with the active R toolchain. A compatible
-installed FAISS is preferred; the included FAISS 1.11.0 CPU source fallback
-requires no native-library download or precompiled binary during installation.
-Complete LP64 BLAS/LAPACK and OpenMP remain system requirements. CUDA/cuVS are
-optional; system R, BLAS and NVIDIA drivers are never replaced.
-
-No fresh CUDA, Windows ARM64, macOS Intel or diagnostic-only result is claimed
-for this archive. Source identities, native-library hashes and final check
-completion were verified before producing the report.
+The CPU examples request one search worker. Multi-threaded tests set
+their own limits. The package restores the numerical library and OpenMP
+settings that its tests change.
