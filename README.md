@@ -148,6 +148,20 @@ headers and libraries discovered by `configure`.
   Measure recall against exact queries for each
   distribution because their approximate indexes differ. This setting
   does not affect file-backed CAGRA or single-device fits.
+- For file-backed Euclidean self-search through fastEmbedR, the Linux
+  compact CUDA provider can divide the input into overlapping search
+  regions when the full index exceeds the available memory. The current
+  multi-GPU route accepts 1,000,000 to 2,147,483,647 rows, 64 to 128
+  columns and up to 64 neighbors, subject to memory and partition limits.
+  It needs at least one CPU worker per GPU. For each region, one GPU builds
+  the reference index with NN-descent. Other GPUs on that team copy the
+  index and search disjoint query ranges. Independent teams can process
+  different regions concurrently. Host workers rerank candidates using
+  the original float32 vectors and merge the ordered results in bounded
+  blocks on disk. The graph records the selected devices, actual per-team
+  memory estimates and query counts. The routed path uses at most 128
+  reference tiles and does not support mid-search restart. Verify recall
+  on the intended input because the search is approximate.
 - GPU-resident exact KNN output for downstream CUDA consumers:
   `nn_gpu()` returns a `faissR_gpu_knn` object whose `indices_ptr` and
   `distances_ptr` remain on the CUDA device as int32 and float32 buffers.

@@ -224,3 +224,20 @@ test_that("replica teams can fit when private host caches cannot", {
     spec$ram <- 1.5 * gib
     expect_error(plan(spec), "spatial CAGRA")
 })
+
+test_that("initial spatial routing honors the requested profile", {
+    skip_if_not(file_cagra_compact_supported_cpp())
+    gib <- 2^30
+    spec <- list(rows = 50000000L, columns = 96L, k = 30L, batch = 4096L,
+        workers = 8L, devices = 0:7, ram = floor(12.8 * gib),
+        vram = 1345 * 2^20, profile = c(2L, 192L, 16L, 64L, 96L),
+        hardware = list(rss = 1300 * 2^20, free = 90 * gib, used = 565 * 2^20))
+    old <- options(faissR.cuvs_cagra_compact_profile = NULL)
+    on.exit(options(old), add = TRUE)
+    automatic <- cagra_spatial_io("multi_plan", spec = spec)
+    options(faissR.cuvs_cagra_compact_profile = spec$profile)
+    explicit <- cagra_spatial_io("multi_plan", spec = spec)
+    expect_identical(automatic, explicit)
+    expect_equal(automatic$capacity, 6250000L)
+    expect_equal(automatic$groups, 12L)
+})

@@ -1,5 +1,11 @@
 # faissR 0.1.3
 
+- Add a memory-bounded multi-GPU route for file-backed CUDA CAGRA
+  searches through fastEmbedR. Use the selected search profile for both
+  routing and admission. Share reference caches across each team,
+  rerank candidates in parallel and merge disjoint output rows in
+  bounded blocks.
+
 - Allow new shard output files on macOS. Reject two paths to the same
   file before writing either neighbor IDs or distances.
 

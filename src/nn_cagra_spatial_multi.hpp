@@ -82,12 +82,15 @@ Rcpp::List spatial_multi(Rcpp::List args, bool execute) {
   if (!std::isfinite(host) || host <= 0 || reserve >= vram ||
       !std::isfinite(free) || free <= 768 * compact_mib)
     stop("Insufficient spatial CAGRA memory");
+  // Routing and exact admission must use the same selected profile,
+  // including before the R wrapper enters its per-fit option scope.
+  const CompactCagraProfile profile{p[0], p[1], p[2], p[3], p[4]};
   const int capacity = spec.containsElementNamed("routing_capacity") ?
     as<int>(spec["routing_capacity"]) : spatial_routing_capacity(rows, cols,
-      k, batch, workers, ram, vram, free, compact_file_profile(k));
+      k, batch, workers, ram, vram, free, profile);
   const auto b = spatial_budget(rows, cols, k, batch, workers,
     static_cast<int>(devices.size()), host, vram - reserve, free,
-    {p[0], p[1], p[2], p[3], p[4]}, capacity);
+    profile, capacity);
   if (!execute) {
     List result = List::create(_["capacity"] = b.capacity, _["groups"] = b.groups,
       _["tile_capacity"] = b.tile_capacity, _["host_per_device"] = b.host,
