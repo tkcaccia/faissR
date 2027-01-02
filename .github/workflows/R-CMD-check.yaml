@@ -125,9 +125,13 @@ jobs:
           echo "FAISS_HOME=/tmp/faiss" >> "$GITHUB_ENV"
           echo "FAISSR_FAISS_SOURCE=system" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/tmp/faiss/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Provide an alternative runtime for Intel Xcode
+      # CRAN's Intel R ships an OpenMP runtime predating Apple Clang 17.
+      - name: Match Intel Xcode to the OpenMP runtime shipped with R
         if: runner.os == 'macOS' && runner.arch == 'X64'
-        run: test -f "$(brew --prefix libomp)/lib/libomp.dylib" || brew install libomp
+        run: |
+          export DEVELOPER_DIR=/Applications/Xcode_16.2.app/Contents/Developer
+          xcrun clang++ --version
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
       - name: Check automatic macOS OpenMP selection without a custom prefix
         if: runner.os == 'macOS'
         run: |
