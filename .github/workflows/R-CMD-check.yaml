@@ -49,17 +49,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build gfortran git libopenblas-dev liblapack-dev
-      - name: Check file-backed CAGRA scheduling on the host
+      - name: Check file-backed CAGRA scheduling and reranking on the host
         if: runner.os == 'Linux'
         env:
           OMP_NUM_THREADS: '4'
           OMP_THREAD_LIMIT: '4'
         run: |
-          for case in balance output schedule; do
+          for case in spatial-balance spatial-output spatial-schedule cached-budget cached-rerank; do
             g++ -std=c++20 -O2 -Wall -Wextra -fopenmp -pthread \
-              "tests/native/cagra-spatial-${case}.cpp" \
-              -o "$RUNNER_TEMP/cagra-spatial-${case}"
-            "$RUNNER_TEMP/cagra-spatial-${case}"
+              "tests/native/cagra-${case}.cpp" \
+              -o "$RUNNER_TEMP/cagra-${case}"
+            "$RUNNER_TEMP/cagra-${case}"
           done
       - name: Build FAISS 1.14.3 on Linux
         if: runner.os == 'Linux'

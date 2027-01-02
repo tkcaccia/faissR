@@ -6,6 +6,11 @@
   rerank candidates in parallel and merge disjoint output rows in
   bounded blocks.
 
+- When a file-backed CUDA CAGRA search caches reference rows in RAM,
+  each CPU worker now scores and filters a query's candidates in one
+  pass. The memory planner accounts for each worker's set of neighbor
+  IDs across the GPUs that share the cache.
+
 - Allow new shard output files on macOS. Reject two paths to the same
   file before writing either neighbor IDs or distances.
 

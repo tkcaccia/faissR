@@ -209,12 +209,28 @@ inline CompactCagraPlan compact_cagra_plan(int rows, int columns, int k,
     build_cap, std::move(sizes), layout.progressive ? layout_budget : 0};
 }
 
+// The ordered reader sorts k IDs per worker. A cached search replaces
+// those IDs with a row-tagged set. Replicas split the team's workers,
+// and a worker can only own a row in its own replica's current batch.
+inline double compact_cached_buffers(const CompactCagraPlan& plan, int k,
+    int threads, int copies = 1) {
+  if (threads < 1 || copies < 1 || copies > threads ||
+      plan.batch_rows < 1 || plan.batch_rows > 4096)
+    throw std::invalid_argument("Invalid compact CAGRA cached team");
+  const auto slots = std::uint64_t{1} << compact_seed_bits(k);
+  const auto workers = std::min<std::uint64_t>(threads,
+    std::uint64_t(plan.batch_rows) * copies);
+  // At most INT_MAX workers x 2,048 slots. Promote before multiplying.
+  return plan.host_input_and_batch_bytes - 4.0 * k * threads +
+    workers * slots * sizeof(std::uint64_t);
+}
+
 // The rerank cache is allocated after construction releases its staging.
 // Routed groups reserve their ID view and callback buffers outside this
 // limit. Keep the existing 70% rule for unrestricted reference waves.
 inline bool compact_cache_fits(const CompactCagraPlan& plan, double cache,
-    double host, bool routed) {
-  const double buffers = plan.host_input_and_batch_bytes;
+    double host, bool routed, int k, int threads, int copies = 1) {
+  const double buffers = compact_cached_buffers(plan, k, threads, copies);
   const double build = plan.planned_peak_host_build_bytes;
   if (!std::isfinite(host) || !std::isfinite(cache) || !std::isfinite(buffers) ||
       !std::isfinite(build) || cache <= 0 || buffers < 0 || build < 0 ||

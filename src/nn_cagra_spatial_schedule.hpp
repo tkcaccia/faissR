@@ -30,8 +30,9 @@ inline double spatial_cache_charge(const CompactCagraPlan& plan, int n,
   const auto extra = compact_expand::workspace_bytes(
     plan.batch_rows, plan.shortlist, threads);
   // Residuals and the build upload tile are never duplicated for search.
-  const auto search = plan.host_input_and_batch_bytes - 2.0 * n -
-    4.0 * b.columns * compact_input_tile_rows(n, b.columns);
+  // compact_cached_buffers charges the complete team's seed sets once.
+  const auto search = plan.host_input_and_batch_bytes - 4.0 * b.k * team -
+    2.0 * n - 4.0 * b.columns * compact_input_tile_rows(n, b.columns);
   return 4.0 * n * b.columns + b.replicas * extra +
     (b.replicas - 1) * (search + compact_mib);
 }
@@ -49,7 +50,8 @@ inline int spatial_tile_capacity(const SpatialBudget& b) {
     const auto p = compact_cagra_plan(mid, b.columns, b.k, b.batch, mid, b.host,
       b.device, b.free_device, 0, true, team, {true, 0}, true, b.profile);
     const auto cache = spatial_cache_charge(p, mid, b);
-    if (compact_cache_fits(p, cache, b.host, true)) lo = mid;
+    if (compact_cache_fits(p, cache, b.host, true, b.k, team, b.replicas))
+      lo = mid;
     else hi = mid - 1;
   }
   if (lo < minimum)
@@ -244,7 +246,8 @@ inline SpatialSchedule spatial_schedule(SpatialBudget b,
       const int n = std::int64_t(part + 1) * primary / tiles[i] - first;
       auto plan = spatial_build_plan(b, n);
       const double cache = spatial_cache_charge(plan, n, b);
-      if (!compact_cache_fits(plan, cache, b.host, true))
+      const int team = 1 + (b.workers - 1) / b.lanes;
+      if (!compact_cache_fits(plan, cache, b.host, true, b.k, team, b.replicas))
         throw std::runtime_error("Spatial reference cache exceeds host limit");
       result.groups.push_back({n, extra, std::move(plan), i, first, primary});
     }

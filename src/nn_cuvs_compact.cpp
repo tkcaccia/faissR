@@ -356,7 +356,8 @@ class CompactSearch {
     if (bounded_rerank_) {
       bound_ids_.resize(best_.size());
       lower_squared_.resize(best_.size());
-      read_slot_.resize(best_.size());
+      // The merged route always has a validated, resident reference cache.
+      if (!device_merge_) read_slot_.resize(best_.size());
       device_bound_ids_ = allocate<Id>(best_.size());
       device_lower_squared_ = allocate<float>(best_.size());
     }
@@ -805,11 +806,18 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     shard_start += count;
     stats.pack_seconds += elapsed(pack);
   }
+  if (wave.devices && (wave.devices->empty() ||
+      wave.devices->size() > std::size_t(threads)))
+    throw std::runtime_error("Invalid CAGRA replica team");
+  const int copies = wave.devices ? int(wave.devices->size()) : 1;
   std::vector<float> reference_cache;
   const auto cache_items = std::size_t(reference_rows) * columns;
   const auto cache_bytes = cache_items * sizeof(float);
   if (bounded_rerank && wave.cache_reference &&
-      compact_cache_fits(plan, cache_bytes, host_limit, wave.reserved_view)) {
+      compact_cache_fits(plan, cache_bytes, host_limit, wave.reserved_view,
+                         k, threads, copies)) {
+    stats.plan.host_input_and_batch_bytes =
+      compact_cached_buffers(plan, k, threads, copies);
     const auto started = Clock::now();
     reference_cache.resize(cache_items);
     for (int done = 0; done < reference_rows;) {
@@ -826,9 +834,8 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
   }
   // This requires a complete, originally ordered reference view and a
   // bounded resident cache. Other searches keep their existing behavior.
-  const int copies = wave.devices ? int(wave.devices->size()) : 1;
-  if (copies < 1 || (copies > 1 && (copies > threads || !wave.reserved_view ||
-      reference_cache.empty() || query_windows.empty())))
+  if (copies > 1 && (!wave.reserved_view || reference_cache.empty() ||
+      query_windows.empty()))
     throw std::runtime_error("Invalid CAGRA replica team or cache");
   const bool expand = wave.source_row_ids && wave.first == 0 &&
     single_reference && bounded_rerank && !reference_cache.empty() &&
@@ -836,7 +843,7 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     std::size_t(plan.batch_rows) * plan.shortlist >= compact_expand::links &&
     compact_cache_fits(plan, cache_bytes + compact_expand::workspace_bytes(
       plan.batch_rows, plan.shortlist, 1 + (threads - 1) / copies),
-      host_limit, wave.reserved_view);
+      host_limit, wave.reserved_view, k, threads, copies);
   source.advise(ordered_rerank ? MADV_DONTNEED : MADV_RANDOM);
   if (ordered_rerank && !wave.source_row_ids) source.avoid_readahead();
   stats.query_rows_by_device.resize(copies);
