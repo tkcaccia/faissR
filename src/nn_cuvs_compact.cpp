@@ -739,8 +739,22 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
   if (single_reference && !layout.progressive && plan.shards != 1) {
     throw std::runtime_error("The requested compact reference wave exceeds device capacity");
   }
-  if (plan_ready) plan_ready(plan);
   CompactCagraStats stats{plan, 0, 0, 0, 0, 0, 0, 0, 0};
+  if (wave.devices && (wave.devices->empty() ||
+      wave.devices->size() > std::size_t(threads)))
+    throw std::runtime_error("Invalid CAGRA replica team");
+  const int copies = wave.devices ? int(wave.devices->size()) : 1;
+  std::vector<float> reference_cache;
+  const auto cache_items = std::size_t(reference_rows) * columns;
+  const auto cache_bytes = cache_items * sizeof(float);
+  const bool cache = bounded_rerank && wave.cache_reference &&
+      compact_cache_fits(plan, cache_bytes, host_limit, wave.reserved_view,
+                         k, threads, copies);
+  if (cache)
+    stats.reused_reference_rows = compact_cache_upload_rows(plan, cache_bytes,
+      host_limit, stats.plan.planned_peak_host_build_bytes);
+  const int prefix = reference_rows - stats.reused_reference_rows;
+  if (plan_ready) plan_ready(stats.plan);
   const auto scan = Clock::now();
   const int physical = wave.source_row_ids ? wave.physical_rows : rows;
   FloatRows source(path, offset, physical, columns, !ordered_rerank,
@@ -770,15 +784,21 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     const std::int64_t elements = std::int64_t(count) * plan.stride;
     auto original = allocate<float>(elements);
     if (ordered_rerank) {
-      std::vector<float> input_tile(std::size_t(tile_rows) * columns);
+      const int first_row = shard_start - reference_first;
+      if (first_row == prefix) reference_cache.resize(cache_items);
+      const bool reuse = !reference_cache.empty();
+      std::vector<float> input_tile(reuse ? 0 : std::size_t(tile_rows) * columns);
       for (int done = 0; done < count;) {
         interrupt();
         const int part = std::min(tile_rows, count - done);
-        if (!source.read_rows(shard_start + done, part, input_tile.data())) {
+        float* input = reuse ?
+          reference_cache.data() + std::size_t(first_row + done) * columns :
+          input_tile.data();
+        if (!source.read_rows(shard_start + done, part, input)) {
           throw std::runtime_error("Cannot stage compact CAGRA reference rows");
         }
         upload(original.get() + std::size_t(done) * plan.stride,
-          input_tile.data(), part, columns, plan.stride);
+          input, part, columns, plan.stride);
         done += part;
       }
     } else upload(original.get(), source.row(shard_start), count, columns, plan.stride);
@@ -819,23 +839,14 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     shard_start += count;
     stats.pack_seconds += elapsed(pack);
   }
-  if (wave.devices && (wave.devices->empty() ||
-      wave.devices->size() > std::size_t(threads)))
-    throw std::runtime_error("Invalid CAGRA replica team");
-  const int copies = wave.devices ? int(wave.devices->size()) : 1;
-  std::vector<float> reference_cache;
-  const auto cache_items = std::size_t(reference_rows) * columns;
-  const auto cache_bytes = cache_items * sizeof(float);
-  if (bounded_rerank && wave.cache_reference &&
-      compact_cache_fits(plan, cache_bytes, host_limit, wave.reserved_view,
-                         k, threads, copies)) {
+  if (cache) {
     stats.plan.host_input_and_batch_bytes =
       compact_cached_buffers(plan, k, threads, copies);
     const auto started = Clock::now();
-    reference_cache.resize(cache_items);
-    for (int done = 0; done < reference_rows;) {
+    if (reference_cache.empty()) reference_cache.resize(cache_items);
+    for (int done = 0; done < prefix;) {
       interrupt();
-      const int count = std::min(tile_rows, reference_rows - done);
+      const int count = std::min(tile_rows, prefix - done);
       if (!source.read_rows(reference_first + done, count,
           reference_cache.data() + std::size_t(done) * columns)) {
         throw std::runtime_error("Cannot load compact CAGRA reference cache");

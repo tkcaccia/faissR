@@ -67,6 +67,28 @@ int main() {
     check(compact_cached_buffers(small,k,threads,copies) ==
       small.host_input_and_batch_bytes - seed + copies*512);
   }
+  // Do not assume the largest shard is first. The cache must coexist
+  // with every remaining build, even when an earlier shard is smaller.
+  auto staged = p;
+  staged.shard_sizes = {1024, 4096, 2048, 1024};
+  staged.planned_peak_host_build_bytes = staged.host_input_and_batch_bytes +
+    4096 * compact_nd_host_bytes_per_row;
+  for (const int rows : {0, 1024, 2048, 4096}) {
+    const double budget = staged.host_input_and_batch_bytes + cache +
+      rows * compact_nd_host_bytes_per_row + 256 * compact_mib;
+    double peak = staged.planned_peak_host_build_bytes;
+    const int expected = rows == 4096 ? n : rows == 2048 ? 3072 : rows;
+    check(compact_cache_upload_rows(staged, cache, budget, peak) == expected);
+    check(peak <= budget);
+    if (rows) {
+      check(peak == std::max(staged.planned_peak_host_build_bytes,
+                             budget - 256 * compact_mib));
+      check(compact_cache_upload_rows(staged, cache, budget - 1, peak) < expected);
+    }
+  }
+  double peak = p.planned_peak_host_build_bytes;
+  check(compact_cache_upload_rows(p, cache, 8 * gib, peak) == n);
+  check(peak == p.planned_peak_host_build_bytes + cache);
   // A batch count times a replica count can exceed a signed integer.
   auto large = p;
   large.host_input_and_batch_bytes = 4.0 * 1023 * INT_MAX + 7;

@@ -225,7 +225,23 @@ inline double compact_cached_buffers(const CompactCagraPlan& plan, int k,
     workers * slots * sizeof(std::uint64_t);
 }
 
-// The rerank cache is allocated after construction releases its staging.
+// Find the suffix whose uploads can populate the rerank cache directly.
+// Charge the entire allocation alongside each remaining NN-descent build.
+// The prefix is read after the build releases its workspace, as before.
+inline int compact_cache_upload_rows(const CompactCagraPlan& plan, double cache,
+                                     double host, double& peak) {
+  int retained = 0;
+  for (auto i = plan.shard_sizes.rbegin(); i != plan.shard_sizes.rend(); ++i) {
+    const double bytes = plan.host_input_and_batch_bytes + cache +
+      *i * compact_nd_host_bytes_per_row;
+    if (bytes + 256 * compact_mib > host) break;
+    peak = std::max(peak, bytes);
+    retained += *i;
+  }
+  return retained;
+}
+
+// The search cache can always wait until construction releases its staging.
 // Routed groups reserve their ID view and callback buffers outside this
 // limit. Keep the existing 70% rule for unrestricted reference waves.
 inline bool compact_cache_fits(const CompactCagraPlan& plan, double cache,
@@ -292,6 +308,7 @@ struct CompactCagraStats {
   std::uint64_t rerank_skipped_candidates;
   std::uint64_t cached_reference_bytes = 0;
   double cache_stage_seconds = 0;
+  int reused_reference_rows = 0;
   std::uint64_t owners_checked = 0, owners_expanded = 0, owners_changed = 0;
   double expansion_seconds = 0;
   double replication_seconds = 0;

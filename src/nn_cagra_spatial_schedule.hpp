@@ -31,7 +31,8 @@ inline double spatial_cache_charge(const CompactCagraPlan& plan, int n,
 }
 
 // A lane retains one contiguous tile of a coarse routing group at a time.
-// The exact float cache and the NN-descent workspace have disjoint lifetimes.
+// Cache admission may defer allocation until NN-descent releases its workspace.
+// Earlier reuse is optional and charged against this same lane budget.
 inline int spatial_tile_capacity(const SpatialBudget& b) {
   const int team = 1 + (b.workers - 1) / b.lanes;
   const auto layout = compact_reference_layout(b.rows, b.columns, b.k, b.batch,

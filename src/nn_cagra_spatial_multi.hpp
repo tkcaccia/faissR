@@ -195,6 +195,7 @@ Rcpp::List spatial_multi(Rcpp::List args, bool execute) {
       _["search_seconds"] = g.search_seconds,
       _["rerank_and_consume_seconds"] = g.rerank_seconds,
       _["cache_stage_seconds"] = g.cache_stage_seconds,
+      _["reused_reference_rows"] = g.reused_reference_rows,
       _["candidate_order"] = g.candidate_order(),
       _["shortlist_merge"] = g.shortlist_merge(),
       _["gpu_merged_rows"] = double(g.merged_rows),

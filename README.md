@@ -174,7 +174,13 @@ headers and libraries discovered by `configure`.
   index and search disjoint query ranges. Independent teams can process
   different regions concurrently. Host workers rerank candidates using
   the original float32 vectors and merge the ordered results in bounded
-  blocks on disk. When the host budget has room for 12 more bytes per
+  blocks on disk. When the host budget allows, the search keeps reference
+  rows in RAM as it uploads them for index construction. It rereads only
+  the earlier rows that did not fit alongside the build workspace.
+  The per-group count `reused_reference_rows` records this reuse. All GPUs
+  in a team share the same cache.
+
+  When the host budget has room for 12 more bytes per
   cached reference row, the routed search indexes exact duplicates.
   Workers compare every float32 feature before adding a missing zero-distance
   neighbor. They retain valid ties and exclude the query itself. Per-group

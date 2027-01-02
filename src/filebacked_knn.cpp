@@ -952,6 +952,7 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
     result["cached_reference_bytes"] =
       static_cast<double>(fit.cached_reference_bytes);
     result["cache_stage_seconds"] = fit.cache_stage_seconds;
+    result["reused_reference_rows"] = fit.reused_reference_rows;
     result["tie_index_bytes"] = double(fit.tie_index_bytes);
     result["recovered_zero_links"] = double(fit.recovered_zero_links);
     if (fit.owners_checked) {
