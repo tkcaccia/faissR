@@ -55,7 +55,7 @@ jobs:
           OMP_NUM_THREADS: '4'
           OMP_THREAD_LIMIT: '4'
         run: |
-          for case in spatial-balance spatial-output spatial-schedule cached-budget cached-rerank; do
+          for case in spatial-balance spatial-output spatial-schedule cached-budget cached-rerank owner-recovery; do
             g++ -std=c++20 -O2 -Wall -Wextra -fopenmp -pthread \
               "tests/native/cagra-${case}.cpp" \
               -o "$RUNNER_TEMP/cagra-${case}"

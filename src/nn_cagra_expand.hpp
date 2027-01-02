@@ -43,6 +43,41 @@ inline Id link(const Id* graph, Id rows, Id row, unsigned slot) {
   return graph[std::size_t(neighbor) * degree + (slot - degree) % degree];
 }
 
+// Shortlist IDs have moved to the CPU rerank arrays. Reuse their host
+// storage for all recovery links before another search can reuse the GPU
+// scratch. A larger batch must instead gather and consume one chunk at a time.
+inline bool can_stage(std::size_t owners, std::size_t slots) {
+  return owners <= slots / links;
+}
+
+template<class Shards, class Visit>
+void owner_chunks(const std::vector<int>& owners, int first, int count, int refs,
+                  const Shards& shards, std::size_t slots, bool staged, Visit visit) {
+  const auto capacity = slots / links;
+  if (!owners.empty() && (!capacity || (staged && owners.size() > capacity)))
+    throw std::runtime_error("Insufficient CAGRA expansion workspace");
+  std::size_t lane = 0;
+  for (std::size_t pos = 0; pos < owners.size();) {
+    const int row = owners[pos];
+    while (lane + 1 < shards.size() && shards[lane + 1]->first <= row) ++lane;
+    const auto& shard = *shards.at(lane);
+    const int n = static_cast<int>(shard.index.size());
+    if (n <= 0 || row < shard.first || row - shard.first >= n)
+      throw std::runtime_error("Invalid CAGRA owner shard");
+    int take = 0;
+    while (pos + take < owners.size() && std::size_t(take) < capacity) {
+      const int q = owners[pos + take];
+      if (q < first || q - first >= count || q >= refs ||
+          (pos + take && q <= owners[pos + take - 1]))
+        throw std::runtime_error("Invalid compact CAGRA owner order");
+      if (q - shard.first >= n) break;
+      ++take;
+    }
+    visit(shard, n, pos, take, staged ? pos * links : 0);
+    pos += take;
+  }
+}
+
 // Merge against the entire initial shortlist (including pruned entries).
 // No full group scan. The original float32 vectors must already be cached.
 struct Pool {
