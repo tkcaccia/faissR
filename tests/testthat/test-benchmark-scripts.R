@@ -2792,9 +2792,58 @@ test_that("publication-suite sync utility is portable and non-destructive", {
   expect_match(text, "rsync -a", fixed = TRUE)
   expect_false(grepl("--delete", text, fixed = TRUE))
   expect_false(grepl("/Users/stefano", text, fixed = TRUE))
-  expect_match(text, "source_count.*215", perl = TRUE)
-  expect_match(text, "target_count.*215", perl = TRUE)
   expect_match(text, "submit_campaign.R", fixed = TRUE)
+
+  campaign <- file.path(dirname(sync_script), "final_campaign")
+  manifest <- read.csv(file.path(campaign, "launcher_manifest.csv"))
+  actual <- list.files(campaign, pattern = "[.]sh$", recursive = TRUE)
+  expect_identical(sort(manifest$launcher), sort(actual))
+})
+
+test_that("publication sync verifies the exact source and mirror launchers", {
+  skip_on_os("windows")
+  suite <- test_path("../../benchmark_scripts/jss_reproduction")
+  skip_if_not(dir.exists(suite))
+  skip_if_not(all(nzchar(Sys.which(c("rsync", "shasum", "bash")))))
+  root <- tempfile("sync fixture ")
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  source <- file.path(root, "source")
+  local <- file.path(source, "final_campaign")
+  mirror <- file.path(root, "mirror")
+  target <- file.path(mirror, "benchmark_scripts", "jss_reproduction",
+                      "final_campaign")
+  dir.create(local, recursive = TRUE)
+  script <- "sync_publication_suite.sh"
+  stopifnot(file.copy(file.path(suite, script), source))
+  published <- file.path(suite, "final_campaign")
+  stopifnot(file.copy(file.path(published, "submit_campaign.R"), local))
+  rows <- read.csv(file.path(published, "launcher_manifest.csv"))[1:2, ]
+  write.csv(rows, file.path(local, "launcher_manifest.csv"), row.names = FALSE)
+  for (path in unique(dirname(rows$launcher))) {
+    dir.create(file.path(local, path), recursive = TRUE, showWarnings = FALSE)
+  }
+  stopifnot(file.copy(file.path(published, rows$launcher),
+                      file.path(local, rows$launcher)))
+  sync <- function() {
+    log <- file.path(root, "sync.log")
+    system2("bash", shQuote(c(file.path(source, script), mirror)),
+            stdout = log, stderr = log)
+  }
+
+  expect_equal(sync(), 0L)
+  extra <- file.path(target, "unexpected.sh")
+  writeLines("exit 1", extra)
+  expect_equal(sync(), 2L)
+  expect_true(file.exists(extra))
+  unlink(extra)
+
+  first <- file.path(local, rows$launcher[[1L]])
+  writeLines("exit 0", first)
+  expect_equal(sync(), 2L)
+  unlink(first)
+  expect_equal(sync(), 2L)
+  writeLines("exit 0", file.path(local, "replacement.sh"))
+  expect_equal(sync(), 2L)
 })
 
 test_that("JSS compact replication report is executed and error-free", {

@@ -4,7 +4,7 @@ set -euo pipefail
 
 if [[ "$#" -ne 1 ]]; then
   echo "Usage: $0 /path/to/HPC-mirror-root" >&2
-  echo "The target root must contain benchmark_scripts/ and will not be cleaned." >&2
+  echo "Choose a local mirror root. Existing extra files are preserved." >&2
   exit 2
 fi
 
@@ -23,16 +23,35 @@ if [[ ! -f "${SOURCE_CAMPAIGN}/submit_campaign.R" ]]; then
   exit 2
 fi
 
-mkdir -p "${TARGET_SUITE}"
-rsync -a "${SCRIPT_DIR}/" "${TARGET_SUITE}/"
+# Compare the exact path and digest of every launcher. The old recovery
+# scripts belong to the historical source ledger, not this manifest.
+export LC_ALL=C
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/faissr-sync.XXXXXXXX")"
+trap 'rm -f "$scratch/expected" "$scratch/observed"; rmdir "$scratch"' EXIT
+awk -F'"' '
+  NR == 1 { if ($0 != "\"launcher\",\"md5\",\"sha256\"") exit 2; next }
+  NF != 7 || $2 !~ /[.]sh$/ || length($6) != 64 { exit 2 }
+  { print $6 "  ./" $2 }
+  END { if (NR < 2) exit 2 }
+' "$SOURCE_CAMPAIGN/launcher_manifest.csv" | sort > "$scratch/expected"
 
-source_count="$(find "${SOURCE_CAMPAIGN}" -type f -name '*.sh' | wc -l | tr -d ' ')"
-target_count="$(find "${TARGET_CAMPAIGN}" -type f -name '*.sh' | wc -l | tr -d ' ')"
-if [[ "${source_count}" != "215" || "${target_count}" != "215" ]]; then
-  echo "Expected 215 launchers; source=${source_count}, target=${target_count}." >&2
-  echo "The target may contain obsolete extra files; inspect it before submission." >&2
-  exit 2
-fi
+verify_launchers() {
+  if [[ -n "$(find "$1" -name '*.sh' ! -type f -print)" ]]; then
+    echo "Expected only regular launcher files in $1." >&2
+    exit 2
+  fi
+  (cd "$1" && find . -type f -name '*.sh' -exec shasum -a 256 {} +) |
+    sort > "$scratch/observed"
+  if ! diff -u "$scratch/expected" "$scratch/observed"; then
+    echo "Launchers differ from the manifest in $1. Inspect missing, extra or changed files." >&2
+    exit 2
+  fi
+}
+
+verify_launchers "$SOURCE_CAMPAIGN"
+mkdir -p "${TARGET_SUITE}"
+rsync -a --checksum "${SCRIPT_DIR}/" "${TARGET_SUITE}/"
+verify_launchers "$TARGET_CAMPAIGN"
 
 source_submitter_sha="$(shasum -a 256 "${SOURCE_CAMPAIGN}/submit_campaign.R" | awk '{print $1}')"
 target_submitter_sha="$(shasum -a 256 "${TARGET_CAMPAIGN}/submit_campaign.R" | awk '{print $1}')"
@@ -46,11 +65,5 @@ find "${TARGET_CAMPAIGN}" -type f -name '*.sh' -print0 |
 
 echo "Publication suite synchronized successfully."
 echo "Target: ${TARGET_SUITE}"
-echo "Launchers: ${target_count}"
+echo "Launchers: $(awk 'END { print NR }' "$scratch/expected")"
 echo "submit_campaign.R SHA-256: ${target_submitter_sha}"
-echo
-echo "On the HPC, start with:"
-echo "  cd /scratch/firenze/NN"
-echo "  export SINGULARITY_IMAGE=/scratch/firenze/NN/singularity/fastembedr_cuda_faissR_0.99.21.sif"
-echo "  Rscript benchmark_scripts/jss_reproduction/final_campaign/submit_campaign.R --phase=list"
-echo "  Rscript benchmark_scripts/jss_reproduction/final_campaign/submit_campaign.R --phase=qa"

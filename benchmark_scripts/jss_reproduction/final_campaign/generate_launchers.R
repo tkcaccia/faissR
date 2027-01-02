@@ -737,6 +737,9 @@ readme <- c(
   "",
   "Held-out validation must never be reused to alter tuning policies.",
   "",
+  "Regeneration writes `generated_source_manifest.csv`. The historical ledger",
+  "`campaign_source_manifest.csv` includes the [retired recovery launchers](https://github.com/tkcaccia/faissR/tree/bae2aae2974034a7097ffa7a1ceae4e3dabb5430/benchmark_scripts/jss_reproduction/final_campaign/resume).",
+  "",
   "## Typical submission",
   "",
   "Before submission, a local checkout can synchronize and verify the complete",
@@ -746,8 +749,10 @@ readme <- c(
   "benchmark_scripts/jss_reproduction/sync_publication_suite.sh /path/to/HPC-mirror-root",
   "```",
   "",
-  "The utility requires exactly 277 target launchers, verifies the submitter",
-  "checksum, and parses every copied shell file before reporting success.",
+  "The utility compares launcher paths and SHA-256 digests with",
+  "`launcher_manifest.csv` before and after copying. It checks the submitter",
+  "and parses each copied shell script. Resolve any extra launchers in the",
+  "mirror before retrying. The utility never deletes them.",
   "",
   "```bash",
   "cd /scratch/firenze/NN",
@@ -913,7 +918,7 @@ source_manifest <- data.frame(
 )
 write.csv(
   source_manifest,
-  file.path(campaign_dir, "campaign_source_manifest.csv"),
+  file.path(campaign_dir, "generated_source_manifest.csv"),
   row.names = FALSE
 )
 cat("Generated ", nrow(manifest), " independent Slurm launchers in ",

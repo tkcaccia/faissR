@@ -74,7 +74,8 @@ record how the campaign recovered missing CPU jobs. They distinguish attempted,
 successful, failed and absent rows. The analysis retains failures and timeouts.
 These site-specific scripts are unnecessary for reanalysis of saved results.
 
-The source ledger describes the original campaign. For the twelve shell
+Regeneration writes `generated_source_manifest.csv` and preserves the original
+`campaign_source_manifest.csv`. For the twelve shell
 launchers listed under `resume/`, the [recorded source revision](https://github.com/tkcaccia/faissR/tree/bae2aae2974034a7097ffa7a1ceae4e3dabb5430/benchmark_scripts/jss_reproduction/final_campaign/resume)
 matches all twelve digests. Three launchers changed subsequently.
 
@@ -92,8 +93,10 @@ suite in an HPC mirror without deleting target files:
 benchmark_scripts/jss_reproduction/sync_publication_suite.sh /path/to/HPC-mirror-root
 ```
 
-The utility requires exactly 215 target launchers, verifies the submitter
-checksum, and parses every copied shell file before reporting success.
+The utility compares launcher paths and SHA-256 digests with
+`launcher_manifest.csv` before and after copying. It checks the submitter
+and parses each copied shell script. Resolve any extra launchers in the
+mirror before retrying. The utility never deletes them.
 
 ```bash
 cd /scratch/firenze/NN
