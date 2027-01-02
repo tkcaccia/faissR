@@ -1,0 +1,37 @@
+name: Verify the faissR release archive
+description: Expose the checked source path as FAISSR_ARCHIVE for this job.
+inputs:
+  sha256:
+    description: SHA-256 recorded by the source build
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: faissR-source-${{ github.sha }}
+        path: source-input
+    - name: Verify the only archive against the build digest
+      shell: bash
+      env:
+        EXPECTED_SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        cd source-input
+        shopt -s nullglob
+        archives=(faissR_*.tar.gz)
+        if [ "${#archives[@]}" -ne 1 ]; then
+          echo "Expected one faissR source archive." >&2
+          exit 1
+        fi
+        file=${archives[0]}
+        [[ -f "$file" && ! -L "$file" ]]
+        [[ "$file" =~ ^faissR_[0-9]+([.-][0-9]+)+\.tar\.gz$ ]]
+        [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+        [[ "$(cat source.sha256)" == "$EXPECTED_SHA256  $file" ]]
+        if command -v sha256sum >/dev/null; then
+          sha256sum -c source.sha256
+        else
+          shasum -a 256 -c source.sha256
+        fi
+        echo "FAISSR_ARCHIVE=source-input/$file" >> "$GITHUB_ENV"

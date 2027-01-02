@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      profile:
+        description: Single manual toolchain check
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       diagnostic_only:
@@ -22,8 +28,47 @@ env:
   _R_CHECK_VIGNETTE_TIMING_CPU_TO_ELAPSED_THRESHOLD_: '2.5'
 
 jobs:
-  check:
+  source:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnostic_only }}
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
+    runs-on: ubuntu-latest
+    env:
+      FAISSR_FAISS_SOURCE: bundled
+      FAISSR_USE_CUDA: 0
+      FAISSR_USE_CUVS: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: devel
+      - uses: r-lib/actions/setup-pandoc@v2
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          needs: check
+      - run: sudo apt-get update && sudo apt-get install -y libblas-dev liblapack-dev gfortran patch
+      - name: Build one source archive with evaluated vignettes
+        id: archive
+        shell: bash
+        run: |
+          Rscript .github/scripts/limit-check-threads.R --check
+          R CMD build .
+          shopt -s nullglob
+          archives=(faissR_*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          sha256sum "${archives[0]}" | tee source.sha256
+          echo "sha256=$(cut -d ' ' -f1 source.sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: faissR-source-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            faissR_*.tar.gz
+            source.sha256
+
+  check:
+    needs: source
+    if: ${{ !inputs.profile }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +81,9 @@ jobs:
       FAISSR_USE_CUVS: 0
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/check-source
+        with:
+          sha256: ${{ needs.source.outputs.sha256 }}
       - uses: r-lib/actions/setup-r@v2
         with:
           use-public-rspm: true
@@ -92,13 +140,11 @@ jobs:
           R CMD config CXX20
           R CMD config FC
           cmake --version
-      - name: Build and check
+      - name: Check and install the shared source archive
         run: |
           Rscript .github/scripts/limit-check-threads.R --check
-          R CMD build .
-          tarball=$(find . -maxdepth 1 -name 'faissR_*.tar.gz' -print -quit)
-          Rscript -e 'x <- rcmdcheck::rcmdcheck(path=commandArgs(TRUE)[[1]], args="--as-cran", error_on="warning"); stopifnot(!any(grepl("CPU.*elapsed", x$notes)))' "$tarball"
-          R CMD INSTALL "$tarball"
+          Rscript -e 'x <- rcmdcheck::rcmdcheck(path=commandArgs(TRUE)[[1]], args="--as-cran", error_on="warning"); stopifnot(!any(grepl("CPU.*elapsed", x$notes)))' "$FAISSR_ARCHIVE"
+          R CMD INSTALL "$FAISSR_ARCHIVE"
       - name: Functional smoke and compact replication
         run: |
           Rscript -e 'library(faissR); stopifnot(faiss_available()); x <- matrix(rnorm(240), 40); z <- nn(x, k=3, method="exact", backend="cpu", n_threads=1); stopifnot(identical(dim(z$indices), c(40L, 3L)))'
@@ -112,7 +158,8 @@ jobs:
           fi
 
   windows-bundled-faiss:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnostic_only }}
+    needs: source
+    if: ${{ !inputs.profile }}
     runs-on: windows-latest
     env:
       FAISS_HOME: ''
@@ -124,6 +171,9 @@ jobs:
       R_KEEP_PKG_SOURCE: yes
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/check-source
+        with:
+          sha256: ${{ needs.source.outputs.sha256 }}
       - uses: r-lib/actions/setup-r@v2
         with:
           r-version: devel
@@ -134,15 +184,76 @@ jobs:
       - name: Check functional bundled FAISS and rebuild vignettes
         shell: Rscript {0}
         run: |
+          archive <- Sys.getenv("FAISSR_ARCHIVE")
+          stopifnot(file.exists(archive))
           result <- rcmdcheck::rcmdcheck(
+            path = archive,
             args = c("--as-cran", "--no-manual"),
             error_on = "warning"
           )
           stopifnot(!any(grepl(
             "CPU.*elapsed", result$notes)))
 
+  debian-bundled-blas:
+    needs: source
+    if: ${{ inputs.profile != 'clang' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/check-source
+        with:
+          sha256: ${{ needs.source.outputs.sha256 }}
+      - name: Build Debian Trixie with R bundled BLAS and LAPACK
+        run: docker build -f .github/scripts/Dockerfile.debian-bundled-blas -t faissr-debian .github/scripts
+      - name: Test the shared archive with bundled BLAS
+        run: |
+          mkdir -p "$RUNNER_TEMP/debian-results"
+          docker run --rm --cpus=4 --memory=8g \
+            -v "$PWD:/source:ro" -v "$RUNNER_TEMP/debian-results:/work" \
+            faissr-debian sh /source/.github/scripts/check-debian-bundled-blas.sh \
+              "/source/$FAISSR_ARCHIVE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debian-bundled-blas-logs
+          path: |
+            ${{ runner.temp }}/debian-results/*.log
+            ${{ runner.temp }}/debian-results/*.txt
+            ${{ runner.temp }}/debian-results/automatic-Makevars
+
+  clang-flang:
+    needs: source
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && inputs.profile != 'debian' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/check-source
+        with:
+          sha256: ${{ needs.source.outputs.sha256 }}
+      - name: Run R-devel Clang/Flang without system FAISS
+        run: |
+          docker build -f .github/package-check/linux/Dockerfile.clang-devel -t package-clang .
+          mkdir -p check-results
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e R_MAKEVARS_USER=/opt/test-config/Makevars \
+            -e R_LIBS_SITE=/opt/test-library \
+            -e FAISSR_FAISS_SOURCE=bundled \
+            -e FAISSR_USE_CUDA=0 -e FAISSR_USE_CUVS=0 \
+            -e PACKAGE_TEST_FORCE_SUGGESTS=true \
+            -e PACKAGE_TEST_MANUAL=true \
+            -v "$PWD:/work" -w /work package-clang \
+            Rscript .github/package-check/run.R \
+            "/work/$FAISSR_ARCHIVE" /work/check-results \
+            functional /work/.github/package-check/faissR-smoke.R
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clang-flang-results
+          path: check-results
+
   archive-replication:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.diagnostic_only }}
+    if: ${{ !inputs.profile && !inputs.diagnostic_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

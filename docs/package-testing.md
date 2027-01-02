@@ -19,6 +19,20 @@ read-only Singularity images on the same Linux kernel. This tests distribution
 libraries and compilers, not different kernels. Windows ARM64 and CUDA are not
 covered by a CPU pass. Never silently substitute a diagnostic build for FAISS.
 
+## GitHub release checks
+
+Run **Functional CPU checks** manually with the diagnostic option off to
+check a single source archive on Linux, macOS and Windows, including the
+Debian bundled-BLAS and R-devel Clang/Flang checks. The source job builds
+the vignettes and publishes the tarball and `source.sha256` together.
+Each platform verifies the archive name and digest against the source job
+before installation. Record the workflow run and digest with the results.
+
+Pull requests use this same matrix. Pushes to `main` omit Clang/Flang.
+The separate **CRAN source toolchains** and **Debian bundled BLAS** manual
+entries run only their respective profile. Each builds a new archive.
+Keep these diagnostic reruns separate from the full release matrix.
+
 ## First-time setup
 
 Native checks require R and its development toolchain. Linux image checks
