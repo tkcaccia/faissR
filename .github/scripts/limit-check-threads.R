@@ -2,7 +2,7 @@
 # Add explicit small test budgets without deparsing or changing existing code.
 check_only <- "--check" %in% commandArgs(TRUE)
 targets <- c("nn", "knn", "candidate_knn", "fast_kmeans", "hnsw_tune",
-    "nn_compute", "clustered_self_knn")
+    "nn_compute")
 changed <- character()
 for (file in list.files("tests/testthat", "[.]R$", full.names = TRUE)) {
     lines <- readLines(file, warn = FALSE)

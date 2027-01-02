@@ -129,15 +129,12 @@ In `faissR`:
 - `cuda_available()` is package-specific: it requires both a CUDA-enabled
     `faissR` build and a runtime-visible device.
 
-`faissR` uses `gpuinfo` for platform-level hardware diagnosis. Package-specific
-provider checks remain authoritative for deciding whether a `faissR` call can
-execute.
+`backend_info()` queries `gpuinfo` for the CPU and the CUDA devices
+visible to the R process. The native checks in `faissR` determine which
+methods can run in the current installation.
 
 ```{r backend-status}
 faissR_backend()
-
-hardware <- gpuinfo::hardware_info()
-hardware$gpu
 
 backend_info()[, c(
     "backend", "available", "device"

@@ -10,17 +10,6 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
-// standardize_cpu_cpp
-List standardize_cpu_cpp(NumericMatrix data);
-RcppExport SEXP _faissR_standardize_cpu_cpp(SEXP dataSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type data(dataSEXP);
-    rcpp_result_gen = Rcpp::wrap(standardize_cpu_cpp(data));
-    return rcpp_result_gen;
-END_RCPP
-}
 // matrix_fingerprint_cpp
 std::string matrix_fingerprint_cpp(SEXP x);
 RcppExport SEXP _faissR_matrix_fingerprint_cpp(SEXP xSEXP) {
@@ -145,181 +134,6 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< NumericVector >::type points_norm2(points_norm2SEXP);
     Rcpp::traits::input_parameter< double >::type radius2(radius2SEXP);
     rcpp_result_gen = Rcpp::wrap(mips_l2_to_shifted_inner_product_distance_cpp(distances, points_norm2, radius2));
-    return rcpp_result_gen;
-END_RCPP
-}
-// validate_projection_knn_cpp
-List validate_projection_knn_cpp(IntegerMatrix indices, NumericMatrix distances, int n_reference, int k);
-RcppExport SEXP _faissR_validate_projection_knn_cpp(SEXP indicesSEXP, SEXP distancesSEXP, SEXP n_referenceSEXP, SEXP kSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerMatrix >::type indices(indicesSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type distances(distancesSEXP);
-    Rcpp::traits::input_parameter< int >::type n_reference(n_referenceSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    rcpp_result_gen = Rcpp::wrap(validate_projection_knn_cpp(indices, distances, n_reference, k));
-    return rcpp_result_gen;
-END_RCPP
-}
-// mean_neighbor_rank_error_cpp
-double mean_neighbor_rank_error_cpp(IntegerMatrix high_indices, IntegerMatrix embed_indices, int k);
-RcppExport SEXP _faissR_mean_neighbor_rank_error_cpp(SEXP high_indicesSEXP, SEXP embed_indicesSEXP, SEXP kSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerMatrix >::type high_indices(high_indicesSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type embed_indices(embed_indicesSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    rcpp_result_gen = Rcpp::wrap(mean_neighbor_rank_error_cpp(high_indices, embed_indices, k));
-    return rcpp_result_gen;
-END_RCPP
-}
-// majority_vote_knn_labels_cpp
-IntegerVector majority_vote_knn_labels_cpp(IntegerMatrix embed_indices, IntegerVector labels, int k, int n_label_levels);
-RcppExport SEXP _faissR_majority_vote_knn_labels_cpp(SEXP embed_indicesSEXP, SEXP labelsSEXP, SEXP kSEXP, SEXP n_label_levelsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerMatrix >::type embed_indices(embed_indicesSEXP);
-    Rcpp::traits::input_parameter< IntegerVector >::type labels(labelsSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    Rcpp::traits::input_parameter< int >::type n_label_levels(n_label_levelsSEXP);
-    rcpp_result_gen = Rcpp::wrap(majority_vote_knn_labels_cpp(embed_indices, labels, k, n_label_levels));
-    return rcpp_result_gen;
-END_RCPP
-}
-// batch_entropy_cpp
-NumericVector batch_entropy_cpp(IntegerMatrix embed_indices, IntegerVector batch, int k, int n_batch_levels);
-RcppExport SEXP _faissR_batch_entropy_cpp(SEXP embed_indicesSEXP, SEXP batchSEXP, SEXP kSEXP, SEXP n_batch_levelsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerMatrix >::type embed_indices(embed_indicesSEXP);
-    Rcpp::traits::input_parameter< IntegerVector >::type batch(batchSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    Rcpp::traits::input_parameter< int >::type n_batch_levels(n_batch_levelsSEXP);
-    rcpp_result_gen = Rcpp::wrap(batch_entropy_cpp(embed_indices, batch, k, n_batch_levels));
-    return rcpp_result_gen;
-END_RCPP
-}
-// sampled_pair_distances_cpp
-NumericVector sampled_pair_distances_cpp(NumericMatrix x, IntegerVector a, IntegerVector b, int n_threads);
-RcppExport SEXP _faissR_sampled_pair_distances_cpp(SEXP xSEXP, SEXP aSEXP, SEXP bSEXP, SEXP n_threadsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type x(xSEXP);
-    Rcpp::traits::input_parameter< IntegerVector >::type a(aSEXP);
-    Rcpp::traits::input_parameter< IntegerVector >::type b(bSEXP);
-    Rcpp::traits::input_parameter< int >::type n_threads(n_threadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(sampled_pair_distances_cpp(x, a, b, n_threads));
-    return rcpp_result_gen;
-END_RCPP
-}
-// knn_structure_score_cpp
-Rcpp::NumericVector knn_structure_score_cpp(NumericMatrix layout, IntegerMatrix indices, Rcpp::IntegerVector keep, int preserve_k, Rcpp::IntegerVector labels, int n_label_levels);
-RcppExport SEXP _faissR_knn_structure_score_cpp(SEXP layoutSEXP, SEXP indicesSEXP, SEXP keepSEXP, SEXP preserve_kSEXP, SEXP labelsSEXP, SEXP n_label_levelsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type layout(layoutSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type indices(indicesSEXP);
-    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type keep(keepSEXP);
-    Rcpp::traits::input_parameter< int >::type preserve_k(preserve_kSEXP);
-    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type labels(labelsSEXP);
-    Rcpp::traits::input_parameter< int >::type n_label_levels(n_label_levelsSEXP);
-    rcpp_result_gen = Rcpp::wrap(knn_structure_score_cpp(layout, indices, keep, preserve_k, labels, n_label_levels));
-    return rcpp_result_gen;
-END_RCPP
-}
-// silhouette_score_cpp
-double silhouette_score_cpp(NumericMatrix layout, Rcpp::IntegerVector labels);
-RcppExport SEXP _faissR_silhouette_score_cpp(SEXP layoutSEXP, SEXP labelsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type layout(layoutSEXP);
-    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type labels(labelsSEXP);
-    rcpp_result_gen = Rcpp::wrap(silhouette_score_cpp(layout, labels));
-    return rcpp_result_gen;
-END_RCPP
-}
-// interpolate_landmark_layout_cpp
-NumericMatrix interpolate_landmark_layout_cpp(NumericMatrix landmark_layout, Rcpp::IntegerVector landmark_indices, IntegerMatrix projection_indices, NumericMatrix projection_distances, int n);
-RcppExport SEXP _faissR_interpolate_landmark_layout_cpp(SEXP landmark_layoutSEXP, SEXP landmark_indicesSEXP, SEXP projection_indicesSEXP, SEXP projection_distancesSEXP, SEXP nSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type landmark_layout(landmark_layoutSEXP);
-    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type landmark_indices(landmark_indicesSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type projection_indices(projection_indicesSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type projection_distances(projection_distancesSEXP);
-    Rcpp::traits::input_parameter< int >::type n(nSEXP);
-    rcpp_result_gen = Rcpp::wrap(interpolate_landmark_layout_cpp(landmark_layout, landmark_indices, projection_indices, projection_distances, n));
-    return rcpp_result_gen;
-END_RCPP
-}
-// select_low_confidence_rows_cpp
-List select_low_confidence_rows_cpp(NumericVector confidence, IntegerVector landmark_indices, double fraction);
-RcppExport SEXP _faissR_select_low_confidence_rows_cpp(SEXP confidenceSEXP, SEXP landmark_indicesSEXP, SEXP fractionSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericVector >::type confidence(confidenceSEXP);
-    Rcpp::traits::input_parameter< IntegerVector >::type landmark_indices(landmark_indicesSEXP);
-    Rcpp::traits::input_parameter< double >::type fraction(fractionSEXP);
-    rcpp_result_gen = Rcpp::wrap(select_low_confidence_rows_cpp(confidence, landmark_indices, fraction));
-    return rcpp_result_gen;
-END_RCPP
-}
-// project_embedding_knn_cpp
-NumericMatrix project_embedding_knn_cpp(NumericMatrix reference_layout, IntegerMatrix projection_indices, NumericMatrix projection_distances);
-RcppExport SEXP _faissR_project_embedding_knn_cpp(SEXP reference_layoutSEXP, SEXP projection_indicesSEXP, SEXP projection_distancesSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type reference_layout(reference_layoutSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type projection_indices(projection_indicesSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type projection_distances(projection_distancesSEXP);
-    rcpp_result_gen = Rcpp::wrap(project_embedding_knn_cpp(reference_layout, projection_indices, projection_distances));
-    return rcpp_result_gen;
-END_RCPP
-}
-// project_embedding_affine_cpp
-List project_embedding_affine_cpp(NumericMatrix reference_data, NumericMatrix query_data, NumericMatrix reference_layout, IntegerMatrix projection_indices, NumericMatrix projection_distances, int max_neighbors, double ridge, double max_extrapolation);
-RcppExport SEXP _faissR_project_embedding_affine_cpp(SEXP reference_dataSEXP, SEXP query_dataSEXP, SEXP reference_layoutSEXP, SEXP projection_indicesSEXP, SEXP projection_distancesSEXP, SEXP max_neighborsSEXP, SEXP ridgeSEXP, SEXP max_extrapolationSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type reference_data(reference_dataSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type query_data(query_dataSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type reference_layout(reference_layoutSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type projection_indices(projection_indicesSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type projection_distances(projection_distancesSEXP);
-    Rcpp::traits::input_parameter< int >::type max_neighbors(max_neighborsSEXP);
-    Rcpp::traits::input_parameter< double >::type ridge(ridgeSEXP);
-    Rcpp::traits::input_parameter< double >::type max_extrapolation(max_extrapolationSEXP);
-    rcpp_result_gen = Rcpp::wrap(project_embedding_affine_cpp(reference_data, query_data, reference_layout, projection_indices, projection_distances, max_neighbors, ridge, max_extrapolation));
-    return rcpp_result_gen;
-END_RCPP
-}
-// project_embedding_affine_parallel_cpp
-List project_embedding_affine_parallel_cpp(NumericMatrix reference_data, NumericMatrix query_data, NumericMatrix reference_layout, IntegerMatrix projection_indices, NumericMatrix projection_distances, int max_neighbors, double ridge, double max_extrapolation, int n_threads);
-RcppExport SEXP _faissR_project_embedding_affine_parallel_cpp(SEXP reference_dataSEXP, SEXP query_dataSEXP, SEXP reference_layoutSEXP, SEXP projection_indicesSEXP, SEXP projection_distancesSEXP, SEXP max_neighborsSEXP, SEXP ridgeSEXP, SEXP max_extrapolationSEXP, SEXP n_threadsSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type reference_data(reference_dataSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type query_data(query_dataSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type reference_layout(reference_layoutSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type projection_indices(projection_indicesSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type projection_distances(projection_distancesSEXP);
-    Rcpp::traits::input_parameter< int >::type max_neighbors(max_neighborsSEXP);
-    Rcpp::traits::input_parameter< double >::type ridge(ridgeSEXP);
-    Rcpp::traits::input_parameter< double >::type max_extrapolation(max_extrapolationSEXP);
-    Rcpp::traits::input_parameter< int >::type n_threads(n_threadsSEXP);
-    rcpp_result_gen = Rcpp::wrap(project_embedding_affine_parallel_cpp(reference_data, query_data, reference_layout, projection_indices, projection_distances, max_neighbors, ridge, max_extrapolation, n_threads));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -498,19 +312,6 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// file_cagra_set_search_cpp
-Rcpp::List file_cagra_set_search_cpp(SEXP pointer, int width, int queue);
-RcppExport SEXP _faissR_file_cagra_set_search_cpp(SEXP pointerSEXP, SEXP widthSEXP, SEXP queueSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< SEXP >::type pointer(pointerSEXP);
-    Rcpp::traits::input_parameter< int >::type width(widthSEXP);
-    Rcpp::traits::input_parameter< int >::type queue(queueSEXP);
-    rcpp_result_gen = Rcpp::wrap(file_cagra_set_search_cpp(pointer, width, queue));
-    return rcpp_result_gen;
-END_RCPP
-}
 // file_cagra_release_cpp
 void file_cagra_release_cpp(SEXP pointer);
 RcppExport SEXP _faissR_file_cagra_release_cpp(SEXP pointerSEXP) {
@@ -633,59 +434,6 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// landmark_candidate_knn_cpp
-List landmark_candidate_knn_cpp(NumericMatrix data, IntegerMatrix projection_indices, int k, int bucket_cols, int query_cols, bool parallel, int cores);
-RcppExport SEXP _faissR_landmark_candidate_knn_cpp(SEXP dataSEXP, SEXP projection_indicesSEXP, SEXP kSEXP, SEXP bucket_colsSEXP, SEXP query_colsSEXP, SEXP parallelSEXP, SEXP coresSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type data(dataSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type projection_indices(projection_indicesSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    Rcpp::traits::input_parameter< int >::type bucket_cols(bucket_colsSEXP);
-    Rcpp::traits::input_parameter< int >::type query_cols(query_colsSEXP);
-    Rcpp::traits::input_parameter< bool >::type parallel(parallelSEXP);
-    Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(landmark_candidate_knn_cpp(data, projection_indices, k, bucket_cols, query_cols, parallel, cores));
-    return rcpp_result_gen;
-END_RCPP
-}
-// landmark_candidate_knn_subset_cpp
-List landmark_candidate_knn_subset_cpp(NumericMatrix data, IntegerMatrix projection_indices, IntegerVector query_rows, int k, int bucket_cols, int query_cols, bool parallel, int cores);
-RcppExport SEXP _faissR_landmark_candidate_knn_subset_cpp(SEXP dataSEXP, SEXP projection_indicesSEXP, SEXP query_rowsSEXP, SEXP kSEXP, SEXP bucket_colsSEXP, SEXP query_colsSEXP, SEXP parallelSEXP, SEXP coresSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type data(dataSEXP);
-    Rcpp::traits::input_parameter< IntegerMatrix >::type projection_indices(projection_indicesSEXP);
-    Rcpp::traits::input_parameter< IntegerVector >::type query_rows(query_rowsSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    Rcpp::traits::input_parameter< int >::type bucket_cols(bucket_colsSEXP);
-    Rcpp::traits::input_parameter< int >::type query_cols(query_colsSEXP);
-    Rcpp::traits::input_parameter< bool >::type parallel(parallelSEXP);
-    Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(landmark_candidate_knn_subset_cpp(data, projection_indices, query_rows, k, bucket_cols, query_cols, parallel, cores));
-    return rcpp_result_gen;
-END_RCPP
-}
-// landmark_projection_knn_approx_cpp
-List landmark_projection_knn_approx_cpp(NumericMatrix landmarks, NumericMatrix queries, int k, int n_projections, int window, int seed, bool parallel, int cores);
-RcppExport SEXP _faissR_landmark_projection_knn_approx_cpp(SEXP landmarksSEXP, SEXP queriesSEXP, SEXP kSEXP, SEXP n_projectionsSEXP, SEXP windowSEXP, SEXP seedSEXP, SEXP parallelSEXP, SEXP coresSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type landmarks(landmarksSEXP);
-    Rcpp::traits::input_parameter< NumericMatrix >::type queries(queriesSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    Rcpp::traits::input_parameter< int >::type n_projections(n_projectionsSEXP);
-    Rcpp::traits::input_parameter< int >::type window(windowSEXP);
-    Rcpp::traits::input_parameter< int >::type seed(seedSEXP);
-    Rcpp::traits::input_parameter< bool >::type parallel(parallelSEXP);
-    Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(landmark_projection_knn_approx_cpp(landmarks, queries, k, n_projections, window, seed, parallel, cores));
-    return rcpp_result_gen;
-END_RCPP
-}
 // nndescent_self_knn_cpp
 List nndescent_self_knn_cpp(NumericMatrix data, int k, int pool_size, int n_iters, int max_candidates, int n_random_projections, int seed, bool parallel, int cores, std::string metric);
 RcppExport SEXP _faissR_nndescent_self_knn_cpp(SEXP dataSEXP, SEXP kSEXP, SEXP pool_sizeSEXP, SEXP n_itersSEXP, SEXP max_candidatesSEXP, SEXP n_random_projectionsSEXP, SEXP seedSEXP, SEXP parallelSEXP, SEXP coresSEXP, SEXP metricSEXP) {
@@ -723,23 +471,6 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
     Rcpp::traits::input_parameter< std::string >::type metric(metricSEXP);
     rcpp_result_gen = Rcpp::wrap(nndescent_self_knn_float32_cpp(data, k, pool_size, n_iters, max_candidates, n_random_projections, seed, parallel, cores, metric));
-    return rcpp_result_gen;
-END_RCPP
-}
-// ivf_self_knn_cpp
-List ivf_self_knn_cpp(NumericMatrix data, int k, int nlist, int nprobe, int seed, bool parallel, int cores);
-RcppExport SEXP _faissR_ivf_self_knn_cpp(SEXP dataSEXP, SEXP kSEXP, SEXP nlistSEXP, SEXP nprobeSEXP, SEXP seedSEXP, SEXP parallelSEXP, SEXP coresSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericMatrix >::type data(dataSEXP);
-    Rcpp::traits::input_parameter< int >::type k(kSEXP);
-    Rcpp::traits::input_parameter< int >::type nlist(nlistSEXP);
-    Rcpp::traits::input_parameter< int >::type nprobe(nprobeSEXP);
-    Rcpp::traits::input_parameter< int >::type seed(seedSEXP);
-    Rcpp::traits::input_parameter< bool >::type parallel(parallelSEXP);
-    Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(ivf_self_knn_cpp(data, k, nlist, nprobe, seed, parallel, cores));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -2420,7 +2151,6 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_faissR_standardize_cpu_cpp", (DL_FUNC) &_faissR_standardize_cpu_cpp, 1},
     {"_faissR_matrix_fingerprint_cpp", (DL_FUNC) &_faissR_matrix_fingerprint_cpp, 1},
     {"_faissR_normalized_float32_transform_cpp", (DL_FUNC) &_faissR_normalized_float32_transform_cpp, 2},
     {"_faissR_row_normalize_cpp", (DL_FUNC) &_faissR_row_normalize_cpp, 2},
@@ -2431,18 +2161,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_restore_zero_normalized_ip_distances_cpp", (DL_FUNC) &_faissR_restore_zero_normalized_ip_distances_cpp, 6},
     {"_faissR_normalized_euclidean_to_similarity_distance_cpp", (DL_FUNC) &_faissR_normalized_euclidean_to_similarity_distance_cpp, 4},
     {"_faissR_mips_l2_to_shifted_inner_product_distance_cpp", (DL_FUNC) &_faissR_mips_l2_to_shifted_inner_product_distance_cpp, 3},
-    {"_faissR_validate_projection_knn_cpp", (DL_FUNC) &_faissR_validate_projection_knn_cpp, 4},
-    {"_faissR_mean_neighbor_rank_error_cpp", (DL_FUNC) &_faissR_mean_neighbor_rank_error_cpp, 3},
-    {"_faissR_majority_vote_knn_labels_cpp", (DL_FUNC) &_faissR_majority_vote_knn_labels_cpp, 4},
-    {"_faissR_batch_entropy_cpp", (DL_FUNC) &_faissR_batch_entropy_cpp, 4},
-    {"_faissR_sampled_pair_distances_cpp", (DL_FUNC) &_faissR_sampled_pair_distances_cpp, 4},
-    {"_faissR_knn_structure_score_cpp", (DL_FUNC) &_faissR_knn_structure_score_cpp, 6},
-    {"_faissR_silhouette_score_cpp", (DL_FUNC) &_faissR_silhouette_score_cpp, 2},
-    {"_faissR_interpolate_landmark_layout_cpp", (DL_FUNC) &_faissR_interpolate_landmark_layout_cpp, 5},
-    {"_faissR_select_low_confidence_rows_cpp", (DL_FUNC) &_faissR_select_low_confidence_rows_cpp, 3},
-    {"_faissR_project_embedding_knn_cpp", (DL_FUNC) &_faissR_project_embedding_knn_cpp, 3},
-    {"_faissR_project_embedding_affine_cpp", (DL_FUNC) &_faissR_project_embedding_affine_cpp, 8},
-    {"_faissR_project_embedding_affine_parallel_cpp", (DL_FUNC) &_faissR_project_embedding_affine_parallel_cpp, 9},
     {"_faissR_duplicate_graph_repairs_cpp", (DL_FUNC) &_faissR_duplicate_graph_repairs_cpp, 1},
     {"_faissR_file_metal_cagra_build_cpp", (DL_FUNC) &_faissR_file_metal_cagra_build_cpp, 4},
     {"_faissR_file_metal_cagra_search_cpp", (DL_FUNC) &_faissR_file_metal_cagra_search_cpp, 3},
@@ -2455,7 +2173,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_file_cagra_build_cpp", (DL_FUNC) &_faissR_file_cagra_build_cpp, 9},
     {"_faissR_file_cagra_search_cpp", (DL_FUNC) &_faissR_file_cagra_search_cpp, 3},
     {"_faissR_file_cagra_query_cpp", (DL_FUNC) &_faissR_file_cagra_query_cpp, 4},
-    {"_faissR_file_cagra_set_search_cpp", (DL_FUNC) &_faissR_file_cagra_set_search_cpp, 3},
     {"_faissR_file_cagra_release_cpp", (DL_FUNC) &_faissR_file_cagra_release_cpp, 1},
     {"_faissR_file_cagra_multi_build_cpp", (DL_FUNC) &_faissR_file_cagra_multi_build_cpp, 11},
     {"_faissR_file_cagra_multi_search_cpp", (DL_FUNC) &_faissR_file_cagra_multi_search_cpp, 4},
@@ -2464,12 +2181,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_faissR_nn_cpp", (DL_FUNC) &_faissR_nn_cpp, 10},
     {"_faissR_graph_prune_candidate_graph_cpp", (DL_FUNC) &_faissR_graph_prune_candidate_graph_cpp, 8},
     {"_faissR_graph_prune_candidate_graph_float32_cpp", (DL_FUNC) &_faissR_graph_prune_candidate_graph_float32_cpp, 8},
-    {"_faissR_landmark_candidate_knn_cpp", (DL_FUNC) &_faissR_landmark_candidate_knn_cpp, 7},
-    {"_faissR_landmark_candidate_knn_subset_cpp", (DL_FUNC) &_faissR_landmark_candidate_knn_subset_cpp, 8},
-    {"_faissR_landmark_projection_knn_approx_cpp", (DL_FUNC) &_faissR_landmark_projection_knn_approx_cpp, 8},
     {"_faissR_nndescent_self_knn_cpp", (DL_FUNC) &_faissR_nndescent_self_knn_cpp, 10},
     {"_faissR_nndescent_self_knn_float32_cpp", (DL_FUNC) &_faissR_nndescent_self_knn_float32_cpp, 10},
-    {"_faissR_ivf_self_knn_cpp", (DL_FUNC) &_faissR_ivf_self_knn_cpp, 7},
     {"_faissR_grid2d_self_knn_cpp", (DL_FUNC) &_faissR_grid2d_self_knn_cpp, 6},
     {"_faissR_grid3d_self_knn_cpp", (DL_FUNC) &_faissR_grid3d_self_knn_cpp, 6},
     {"_faissR_grid2d_self_knn_float32_cpp", (DL_FUNC) &_faissR_grid2d_self_knn_float32_cpp, 6},

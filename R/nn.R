@@ -5999,29 +5999,6 @@ resolve_cuda_cagra_backend <- function(
     }
 }
 
-cuda_cagra_route_available <- function(
-    faiss_gpu_available_value = faiss_gpu_available(),
-    cuvs_available_value = cuvs_available(),
-    n = NULL,
-    p = NULL,
-    k = NULL,
-    self_query = NULL
-) {
-    selected <- resolve_cuda_cagra_backend(
-        faiss_gpu_available_value = faiss_gpu_available_value,
-        cuvs_available_value = cuvs_available_value,
-        n = n,
-        p = p,
-        k = k,
-        self_query = self_query
-    )
-    if (identical(selected, "faiss_gpu_cagra")) {
-        isTRUE(faiss_gpu_available_value)
-    } else {
-        isTRUE(cuvs_available_value)
-    }
-}
-
 #' Nearest-neighbour method capabilities
 #'
 #' `nn_capabilities()` returns the public method/backend/metric support table
@@ -6914,7 +6891,7 @@ nn_runtime_gpu_model <- function() {
     ) {
         return(.faissR_auto_hardware_cache$gpu_model)
     }
-    value <- gpuinfo_cuda_device()
+    value <- gpuinfo_cuda_summary()$device
     value <- as.character(value)[1L]
     if (is.na(value) || !nzchar(value)) {
         value <- NA_character_
@@ -8312,17 +8289,6 @@ normalized_euclidean_to_similarity_distance <- function(
     result
 }
 
-should_use_clustered_self_knn <- function(
-    backend,
-    self_query,
-    n,
-    p,
-    k,
-    work_size
-) {
-    FALSE
-}
-
 fast_knn_approx_seed <- function() {
     value <- faissr_option("approx_knn_seed", 4L)
     value <- faissr_quiet_warning(as.integer(value))
@@ -9236,37 +9202,23 @@ prepare_nndescent_self_args <- function(
 }
 
 execute_nndescent_self <- function(data, k, tune, seed, n_threads, metric) {
-    pool_size <- as.integer(tune$pool_size)
-    n_iters <- as.integer(tune$n_iters)
-    max_candidates <- as.integer(tune$max_candidates)
-    n_random_projections <- as.integer(tune$n_random_projections)
-    if (is_float32_matrix_input(data)) {
-        nndescent_self_knn_float32_cpp(
-            data,
-            as.integer(k),
-            as.integer(pool_size),
-            as.integer(n_iters),
-            as.integer(max_candidates),
-            as.integer(n_random_projections),
-            as.integer(seed),
-            TRUE,
-            as.integer(max(1L, min(8L, n_threads))),
-            metric
-        )
+    fit <- if (is_float32_matrix_input(data)) {
+        nndescent_self_knn_float32_cpp
     } else {
-        nndescent_self_knn_cpp(
-            data,
-            as.integer(k),
-            as.integer(pool_size),
-            as.integer(n_iters),
-            as.integer(max_candidates),
-            as.integer(n_random_projections),
-            as.integer(seed),
-            TRUE,
-            as.integer(max(1L, min(8L, n_threads))),
-            metric
-        )
+        nndescent_self_knn_cpp
     }
+    fit(
+        data,
+        as.integer(k),
+        as.integer(tune$pool_size),
+        as.integer(tune$n_iters),
+        as.integer(tune$max_candidates),
+        as.integer(tune$n_random_projections),
+        as.integer(seed),
+        TRUE,
+        as.integer(max(1L, min(8L, n_threads))),
+        metric
+    )
 }
 
 nndescent_result_metadata <- function(
@@ -9320,92 +9272,6 @@ nndescent_result_metadata <- function(
     )
 }
 
-clustered_knn_center_count <- function(n, k) {
-    n <- as.integer(n)
-    k <- as.integer(k)
-    max_centers <- max(2L, n - 1L)
-    count <- max(16L, ceiling(sqrt(n) * 2))
-    count <- max(count, ceiling(n / max(250L, 10L * k)))
-    as.integer(min(max_centers, count))
-}
-
-clustered_knn_projection_columns <- function(projection_k, k) {
-    projection_k <- as.integer(max(1L, projection_k))
-    k <- as.integer(max(1L, k))
-    bucket_cols <- min(projection_k, max(2L, min(4L, ceiling(k / 10))))
-    query_cols <- min(projection_k, max(bucket_cols, min(8L, ceiling(k / 5))))
-    list(bucket_cols = bucket_cols, query_cols = query_cols)
-}
-
-clustered_self_knn <- function(
-    data,
-    k,
-    exclude_self = TRUE,
-    seed = 4L,
-    n_threads = NULL
-) {
-    n <- nrow(data)
-    k <- validate_clustered_knn_k(n, k)
-    nonself_k <- if (isTRUE(exclude_self)) k else k - 1L
-    if (nonself_k < 1L) {
-        return(list(
-            indices = matrix(seq_len(n), n, 1L),
-            distances = matrix(0, n, 1L)
-        ))
-    }
-    if (nonself_k >= n) {
-        stop(
-            "`k` cannot be larger than the available neighbor count.",
-            call. = FALSE
-        )
-    }
-
-    projection <- clustered_knn_projection(data, nonself_k, seed, n_threads)
-    cols <- clustered_knn_projection_columns(
-        ncol(projection$indices),
-        nonself_k
-    )
-    n_threads <- normalize_nn_threads(n_threads)
-    out <- landmark_candidate_knn_cpp(
-        data,
-        projection$indices,
-        as.integer(nonself_k),
-        as.integer(cols$bucket_cols),
-        as.integer(cols$query_cols),
-        TRUE,
-        as.integer(max(1L, min(8L, n_threads)))
-    )
-    storage.mode(out$indices) <- "integer"
-    if (!identical(typeof(out$distances), "double")) {
-        storage.mode(out$distances) <- "double"
-    }
-
-    if (!isTRUE(exclude_self)) {
-        out <- prepend_self_neighbor_column(out)
-    }
-    out
-}
-
-validate_clustered_knn_k <- function(n, k) {
-    if (n < 2L) stop("`data` must have at least two rows.", call. = FALSE)
-    k <- as.integer(k)
-    if (length(k) != 1L || is.na(k) || !is.finite(k) || k < 1L) {
-        stop("`k` must be a positive integer.", call. = FALSE)
-    }
-    k
-}
-
-clustered_knn_projection <- function(data, k, seed, n_threads) {
-    n_centers <- clustered_knn_center_count(nrow(data), k)
-    centers <- select_landmark_rows(data, n_centers, seed)
-    projection_k <- min(n_centers, max(2L, min(12L, ceiling(k / 2))))
-    nn_compute(
-        data[centers, , drop = FALSE], data, k = projection_k,
-        backend = "cpu", points_missing = FALSE, exclude_self = FALSE,
-        n_threads = n_threads
-    )
-}
-
 nn_option_int_or_na <- function(name) {
     value <- faissr_option(name, NULL)
     if (is.null(value)) {
@@ -9436,25 +9302,6 @@ nn_any_options <- function(names) {
         function(name) !is.null(faissr_option(name, NULL)),
         logical(1)
     ))
-}
-
-ivf_list_count <- function(n, k) {
-    n <- as.integer(n)
-    k <- as.integer(k)
-    count <- max(16L, ceiling(sqrt(n)))
-    count <- min(count, ceiling(n / max(50L, 20L * k)))
-    as.integer(max(4L, min(n, count, 1024L)))
-}
-
-ivf_probe_count <- function(nlist, k, metric = "euclidean") {
-    nlist <- as.integer(nlist)
-    k <- as.integer(k)
-    metric <- normalize_nn_metric(metric)
-    base <- max(16L, ceiling(sqrt(nlist)), ceiling(k / 3))
-    if (!identical(metric, "euclidean")) {
-        base <- max(base, ceiling(1.5 * base), ceiling(k / 2))
-    }
-    as.integer(max(1L, min(nlist, base)))
 }
 
 faiss_ivf_params <- function(
@@ -10855,26 +10702,6 @@ require_cuvs_backend <- function(label = "cuVS") {
         "`CUVS_HOME` pointing to a RAPIDS cuVS installation.",
         call. = FALSE
     )
-}
-
-ivf_self_params <- function(n, k) {
-    nlist <- faissr_option("ivf_nlist", NULL)
-    nprobe <- faissr_option("ivf_nprobe", NULL)
-    nlist <- if (is.null(nlist)) ivf_list_count(n, k) else as.integer(nlist)
-    if (length(nlist) != 1L || is.na(nlist) || !is.finite(nlist)) {
-        nlist <- ivf_list_count(n, k)
-    }
-    nlist <- max(1L, min(as.integer(n), nlist))
-    nprobe <- if (is.null(nprobe)) {
-        ivf_probe_count(nlist, k)
-    } else {
-        as.integer(nprobe)
-    }
-    if (length(nprobe) != 1L || is.na(nprobe) || !is.finite(nprobe)) {
-        nprobe <- ivf_probe_count(nlist, k)
-    }
-    nprobe <- max(1L, min(nlist, nprobe))
-    list(nlist = as.integer(nlist), nprobe = as.integer(nprobe))
 }
 
 grid2d_self_knn <- function(data, k, exclude_self = TRUE, n_threads = NULL) {

@@ -46,3 +46,26 @@ test_that("recall diagnostics do not request all machine cores", {
     expect_identical(requested, 1L)
     expect_equal(attr(actual, "recall")$recall_at_k, 1)
 })
+
+test_that("NN-descent shares one search across input types and workers", {
+    set.seed(73L)
+    x <- matrix(rnorm(256L * 4L), ncol = 4L)
+    xf <- float::fl(x)
+    tune <- list(pool_size = 16L, n_iters = 2L, max_candidates = 32L,
+        n_random_projections = 1L)
+    for (metric in c("euclidean", "inner_product")) {
+        fit <- function(data, threads) {
+            execute_nndescent_self(data, 8L, tune, .Machine$integer.max,
+                threads, metric)
+        }
+        a <- fit(x, 1L)
+        b <- fit(xf, 2L)
+        expect_named(a, c("indices", "distances"))
+        expect_identical(a, b[names(a)])
+        expect_identical(a, fit(x, 2L))
+        expect_identical(b$input_type, "float32")
+        expect_false(b$float32_compatibility_conversion)
+        expect_true(all(is.finite(b$distances)))
+        expect_false(any(b$indices == seq_len(nrow(x))))
+    }
+})

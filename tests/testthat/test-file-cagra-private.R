@@ -34,14 +34,8 @@ test_that("file CAGRA queries an external row view with shard-local IDs", {
         "outside its file view")
     expect_identical(file_cagra_query_cpp(index$pointer, external, 2L, 3L),
         result)
-    expect_error(file_cagra_set_search_cpp(index$pointer, 2L, 8L),
-        "Invalid CUDA CAGRA file search")
-    expect_identical(file_cagra_set_search_cpp(index$pointer, 2L, 32L),
-        list(width = 2L, queue = 32L))
-    changed <- file_cagra_query_cpp(index$pointer, external, 2L, 3L)
-    expect_equal(changed$search_width, 2)
-    expect_equal(changed$search_queue, 32)
-    expect_true(changed$index_reused)
+    expect_equal(result$search_width, 4)
+    expect_equal(result$search_queue, 64)
 })
 
 test_that("file CAGRA preserves the selected settings and checks bounds", {
@@ -109,6 +103,10 @@ test_that("both file index constructors receive the two CUDA budgets", {
         two <- faissR:::cuvs_cagra_wide_file_multi(src, 30L, 64L,
             caps[[1L]], .99, TRUE, 0:1, device_limit = caps[[2L]])
         expect_identical(observed, list(caps, caps))
+        expect_setequal(names(Filter(is.function, one)),
+            c("search_batch", "query_batch", "release"))
+        expect_setequal(names(Filter(is.function, two)),
+            c("search_batch", "search_timing", "release"))
         expect_equal(one$params$device_limit_bytes, caps[[2L]])
         expect_equal(two$params$memory_limit_bytes, caps[[1L]])
         observed <- list()

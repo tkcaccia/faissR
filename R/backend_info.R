@@ -61,10 +61,9 @@ backend_info_flags <- function(summaries) {
 }
 
 backend_info_summaries <- function() {
-    hardware <- gpuinfo_hardware_info()
     list(
-        hardware = hardware,
-        cuda = cuda_summary(hardware),
+        cpu = cpu_summary(),
+        cuda = cuda_summary(),
         faiss = faiss_summary(),
         cuvs = cuvs_summary()
     )
@@ -155,15 +154,7 @@ backend_info_resolved_routes <- function() {
 }
 
 backend_info_devices <- function(summaries) {
-    with(summaries, {
-        c(
-            cpu_summary(hardware),
-            faiss$device,
-            cuda$device,
-            cuda$device,
-            cuda$device
-        )
-    })
+    c(summaries$cpu, summaries$faiss$device, rep(summaries$cuda$device, 3L))
 }
 
 backend_info_runtimes <- function(summaries) {
@@ -242,29 +233,12 @@ backend_flag <- function(fn) {
     tryCatch(isTRUE(fn()), error = function(e) FALSE)
 }
 
-gpuinfo_hardware_info <- function() {
-    tryCatch(gpuinfo::hardware_info(), error = function(e) NULL)
+gpuinfo_cpu <- function() {
+    tryCatch(gpuinfo::cpu_info(), error = function(e) NULL)
 }
 
-gpuinfo_cpu_model <- function(info = gpuinfo_hardware_info()) {
-    value <- if (is.list(info) && is.list(info$cpu)) {
-        info$cpu$model
-    } else {
-        NA_character_
-    }
-    value <- as.character(value)[1L]
-    if (is.na(value) || !nzchar(value)) NA_character_ else value
-}
-
-gpuinfo_cuda_device <- function(info = gpuinfo_hardware_info()) {
-    if (!is.list(info) || !is.data.frame(info$gpu) || !nrow(info$gpu)) {
-        return(NA_character_)
-    }
-    rows <- which(info$gpu$backend %in% "cuda")
-    if (!length(rows)) {
-        return(NA_character_)
-    }
-    value <- as.character(info$gpu$model[rows[1L]])
+gpuinfo_cpu_model <- function(cpu = gpuinfo_cpu()) {
+    value <- as.character(cpu$model)[1L]
     if (is.na(value) || !nzchar(value)) NA_character_ else value
 }
 
@@ -284,12 +258,8 @@ gpuinfo_numeric_scalar <- function(value) {
     }
 }
 
-cpu_summary <- function(info = gpuinfo_hardware_info()) {
-    cores <- if (is.list(info) && is.list(info$cpu)) {
-        gpuinfo_numeric_scalar(info$cpu$logical_cores)
-    } else {
-        NA_integer_
-    }
+cpu_summary <- function(cpu = gpuinfo_cpu()) {
+    cores <- gpuinfo_numeric_scalar(cpu$logical_cores)
     if (length(cores) != 1L || is.na(cores) || !is.finite(cores)) {
         "CPU"
     } else {
@@ -297,9 +267,9 @@ cpu_summary <- function(info = gpuinfo_hardware_info()) {
     }
 }
 
-cuda_summary <- function(info = gpuinfo_hardware_info()) {
+cuda_summary <- function() {
     package <- cuda_package_summary()
-    hardware <- gpuinfo_cuda_summary(info)
+    hardware <- gpuinfo_cuda_summary()
     list(
         device = first_nonempty(
             hardware$device,
@@ -347,21 +317,15 @@ cuda_package_summary <- function() {
     )
 }
 
-gpuinfo_cuda_summary <- function(info = gpuinfo_hardware_info()) {
-    if (!is.list(info)) {
-        return(list(device = NA_character_, runtime = NA_character_))
-    }
-    cuda <- if (is.list(info$cuda)) info$cuda else list()
-    device <- gpuinfo_cuda_device(info)
-    memory <- NA_real_
-    if (is.data.frame(info$gpu) && nrow(info$gpu)) {
-        rows <- which(info$gpu$backend %in% "cuda")
-        if (length(rows)) {
-            memory <- gpuinfo_numeric_scalar(
-                info$gpu$memory_mb[rows[1L]]
-            ) * 1024^2
-        }
-    }
+gpuinfo_cuda_summary <- function(
+    cuda = tryCatch(gpuinfo::cuda_info(), error = function(e) NULL)
+) {
+    # Physical GPUs outside the process mask cannot supply a tuning profile.
+    devices <- cuda$devices
+    first <- which(devices$process_visible %in% TRUE)[1L]
+    device <- as.character(devices$model[first])[1L]
+    if (is.na(device) || !nzchar(device)) device <- NA_character_
+    memory <- gpuinfo_numeric_scalar(devices$total_memory_bytes[first])
     runtime <- combine_nonempty(
         gpuinfo_cuda_field(cuda$driver_version, "NVIDIA driver "),
         gpuinfo_cuda_field(

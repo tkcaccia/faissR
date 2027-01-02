@@ -1847,126 +1847,6 @@ test_that("generic CPU spatial KNN keeps duplicate-heavy data on grid", {
   expect_equal(spatial_dist, exact_dist, tolerance = 1e-12)
 })
 
-test_that("clustered self KNN reports approximation and preserves useful neighbors", {
-  set.seed(122)
-  n_per <- 80L
-  labels <- rep(seq_len(3L), each = n_per)
-  centers <- c(-4, 0, 4)
-  x <- matrix(rnorm(length(labels) * 6L, sd = 0.45), ncol = 6L)
-  x <- x + matrix(rep(centers[labels], 6L), ncol = 6L)
-  k <- 12L
-
-  exact <- faissR:::nn(exclude_self = TRUE, x, k = k, backend = "cpu", n_threads = 1L)
-  clustered <- faissR:::clustered_self_knn(x, k = k, exclude_self = TRUE, seed = 122L, n_threads = 1L)
-  clustered <- faissR:::finish_nn_result(
-    clustered,
-    "cpu_clustered",
-    k,
-    TRUE,
-    exact = FALSE
-  )
-
-  overlap <- mean(vapply(
-    seq_len(nrow(x)),
-    function(i) length(intersect(exact$indices[i, ], clustered$indices[i, ])) / k,
-    numeric(1)
-  ))
-
-  expect_equal(dim(clustered$indices), c(nrow(x), k))
-  expect_equal(dim(clustered$distances), c(nrow(x), k))
-  expect_equal(attr(clustered, "backend"), "cpu_clustered")
-  expect_false(isTRUE(attr(clustered, "exact")))
-  expect_gt(overlap, 0.45)
-  expect_output(print(clustered), "exact: false")
-})
-
-test_that("approximate landmark projection KNN matches exact when window covers all landmarks", {
-  set.seed(124)
-  landmarks <- matrix(rnorm(50L * 6L), nrow = 50L)
-  queries <- matrix(rnorm(35L * 6L), nrow = 35L)
-  k <- 7L
-
-  exact <- nn(landmarks, queries, k = k, backend = "cpu", n_threads = 1L)
-  approx <- faissR:::landmark_projection_knn_approx_cpp(
-    landmarks,
-    queries,
-    as.integer(k),
-    4L,
-    nrow(landmarks),
-    124L,
-    FALSE,
-    1L
-  )
-
-  expect_equal(approx$indices, exact$indices)
-  expect_equal(approx$distances, exact$distances, tolerance = 1e-6)
-  expect_equal(approx$n_projections, 4L)
-  expect_equal(approx$window, nrow(landmarks))
-  expect_equal(approx$n_threads, 1L)
-  expect_equal(approx$score_threads, 1L)
-  expect_gt(approx$visited_stamp_mb_per_thread, 0)
-})
-
-test_that("subset landmark candidate KNN matches full candidate rows", {
-  set.seed(125)
-  x <- matrix(rnorm(48L * 5L), nrow = 48L, ncol = 5L)
-  landmark_rows <- seq(1L, 48L, length.out = 12L)
-  projection <- nn(x[landmark_rows, , drop = FALSE], x, k = 5L, backend = "cpu", n_threads = 1L)
-  rows <- c(3L, 11L, 24L, 39L)
-  k <- 6L
-
-  full <- faissR:::landmark_candidate_knn_cpp(
-    x,
-    projection$indices,
-    as.integer(k),
-    3L,
-    4L,
-    FALSE,
-    1L
-  )
-  subset <- faissR:::landmark_candidate_knn_subset_cpp(
-    x,
-    projection$indices,
-    as.integer(rows),
-    as.integer(k),
-    3L,
-    4L,
-    FALSE,
-    1L
-  )
-
-  expect_equal(subset$row_ids, rows)
-  expect_equal(subset$indices, full$indices[rows, , drop = FALSE])
-  expect_equal(subset$distances, full$distances[rows, , drop = FALSE], tolerance = 1e-8)
-})
-
-test_that("clustered self KNN is not selected automatically", {
-  expect_false(faissR:::should_use_clustered_self_knn(
-    backend = "cpu",
-    self_query = TRUE,
-    n = 6000L,
-    p = 20L,
-    k = 30L,
-    work_size = 7.2e8
-  ))
-  expect_false(faissR:::should_use_clustered_self_knn(
-    backend = "cpu",
-    self_query = TRUE,
-    n = 6000L,
-    p = 20L,
-    k = 30L,
-    work_size = 7.2e8
-  ))
-  expect_false(faissR:::should_use_clustered_self_knn(
-    backend = "cpu",
-    self_query = FALSE,
-    n = 6000L,
-    p = 20L,
-    k = 30L,
-    work_size = 7.2e8
-  ))
-})
-
 test_that("removed CPU approximation backends are not public nn choices", {
   x <- matrix(rnorm(120L), nrow = 30L)
   expect_error(nn(x, k = 5L, backend = "cpu_clustered", n_threads = 1L), "must be one of")
@@ -2961,34 +2841,34 @@ test_that("cuvs availability helper returns a logical scalar", {
 })
 
 
-test_that("gpuinfo hardware summaries replace local GPU probing", {
-  info <- list(
-    cpu = list(model = "Example CPU", logical_cores = 16L),
-    gpu = data.frame(
-      id = 0L,
-      vendor = "NVIDIA",
-      model = "Example CUDA accelerator",
-      memory_mb = 12345,
-      backend = "cuda",
-      compute_capability = "12.0",
-      stringsAsFactors = FALSE
-    ),
-    cuda = list(
-      driver_version = "999.1",
-      compute_capability = "12.0"
-    )
-  )
+test_that("device summaries use the first CUDA device visible to this process", {
+  cpu <- list(model = "Example CPU", logical_cores = 16L)
+  expect_equal(faissR:::gpuinfo_cpu_model(cpu), "Example CPU")
+  expect_equal(faissR:::cpu_summary(cpu), "CPU (16 logical cores)")
+  expect_equal(faissR:::cpu_summary(NULL), "CPU")
+  expect_true(is.na(faissR:::gpuinfo_cpu_model(NULL)))
 
-  expect_equal(faissR:::gpuinfo_cpu_model(info), "Example CPU")
-  expect_equal(
-    faissR:::gpuinfo_cuda_device(info),
-    "Example CUDA accelerator"
+  cuda <- list(
+    devices = data.frame(
+      model = c("masked", "visible"),
+      total_memory_bytes = c(4, 12) * 1024^3,
+      process_visible = c(FALSE, TRUE)
+    ),
+    driver_version = "999.1",
+    compute_capability = "12.0"
   )
-  summary <- faissR:::gpuinfo_cuda_summary(info)
-  expect_equal(summary$device, "Example CUDA accelerator")
+  summary <- faissR:::gpuinfo_cuda_summary(cuda)
+  expect_equal(summary$device, "visible")
   expect_match(summary$runtime, "NVIDIA driver 999.1")
   expect_match(summary$runtime, "compute capability 12.0")
-  expect_match(summary$runtime, "GiB total")
+  expect_match(summary$runtime, "12[.]0* GiB total")
+  cuda$devices$process_visible <- FALSE
+  cuda$compute_capability <- NULL
+  summary <- faissR:::gpuinfo_cuda_summary(cuda)
+  expect_true(is.na(summary$device))
+  expect_equal(summary$runtime, "NVIDIA driver 999.1")
+  expect_identical(faissR:::gpuinfo_cuda_summary(NULL),
+                   list(device = NA_character_, runtime = NA_character_))
 })
 
 test_that("CUDA grid auto does not silently fall back to CPU", {

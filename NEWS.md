@@ -1,5 +1,9 @@
 # faissR 0.1.3
 
+- Limit device queries to the hardware needed by each call. CPU model
+  selection no longer probes GPUs, and CUDA model selection respects
+  the process visibility mask.
+
 - Add a memory-bounded multi-GPU route for file-backed CUDA CAGRA
   searches through fastEmbedR. Use the selected search profile for both
   routing and admission. Share reference caches across each team,
@@ -13,6 +17,10 @@
   reference rows when the cache fits alongside index construction.
   It also checks for missing zero-distance neighbors when the memory
   budget allows an exact duplicate index.
+
+- Use the same CPU NN-descent search for ordinary and float32 matrices.
+  Compute each row's random seed with unsigned arithmetic to prevent
+  overflow on large inputs.
 
 - Allow new shard output files on macOS. Reject two paths to the same
   file before writing either neighbor IDs or distances.

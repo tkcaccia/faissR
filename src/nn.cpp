@@ -468,46 +468,8 @@ void write_candidate_knn_rows(const double* data,
   }
 }
 
-double euclidean_row_major(const double* data,
-                           const int a,
-                           const int b,
-                           const int n_features) {
-  const double* x = data + static_cast<std::size_t>(a) * n_features;
-  const double* y = data + static_cast<std::size_t>(b) * n_features;
-  double acc = 0.0;
-  for (int c = 0; c < n_features; ++c) {
-    const double diff = x[c] - y[c];
-    acc += diff * diff;
-  }
-  return std::sqrt(std::max(acc, 0.0));
-}
-
-void add_candidate_topk(const double* data,
-                        const int query,
-                        const int candidate,
-                        const int n_features,
-                        const int k,
-                        std::vector<Neighbor>& top) {
-  const Neighbor item{euclidean_row_major(data, query, candidate, n_features), candidate};
-  if (static_cast<int>(top.size()) < k) {
-    top.push_back(item);
-    if (static_cast<int>(top.size()) == k) {
-      std::make_heap(top.begin(), top.end(), neighbor_less);
-    }
-  } else if (neighbor_less(item, top.front())) {
-    std::pop_heap(top.begin(), top.end(), neighbor_less);
-    top.back() = item;
-    std::push_heap(top.begin(), top.end(), neighbor_less);
-  }
-}
-
 struct NeighborF {
   float distance;
-  int index;
-};
-
-struct ProjectionScore {
-  float score;
   int index;
 };
 
@@ -516,32 +478,12 @@ bool neighborf_less(const NeighborF& a, const NeighborF& b) {
   return a.distance < b.distance;
 }
 
-bool projection_score_less(const ProjectionScore& a, const ProjectionScore& b) {
-  if (a.score == b.score) return a.index < b.index;
-  return a.score < b.score;
-}
-
 float squared_euclidean_row_major_float(const float* data,
                                         const int a,
                                         const int b,
                                         const int n_features) {
   const float* x = data + static_cast<std::size_t>(a) * n_features;
   const float* y = data + static_cast<std::size_t>(b) * n_features;
-  float acc = 0.0f;
-  for (int c = 0; c < n_features; ++c) {
-    const float diff = x[c] - y[c];
-    acc += diff * diff;
-  }
-  return acc;
-}
-
-float squared_euclidean_cross_row_major_float(const float* data,
-                                              const float* points,
-                                              const int data_row,
-                                              const int point_row,
-                                              const int n_features) {
-  const float* x = data + static_cast<std::size_t>(data_row) * n_features;
-  const float* y = points + static_cast<std::size_t>(point_row) * n_features;
   float acc = 0.0f;
   for (int c = 0; c < n_features; ++c) {
     const float diff = x[c] - y[c];
@@ -933,31 +875,6 @@ void build_limited_reverse_graph(const std::vector<int>& indices,
   }
 }
 
-void add_projection_candidate_topk(const float* landmarks,
-                                   const float* queries,
-                                   const int query,
-                                   const int candidate,
-                                   const int n_features,
-                                   const int k,
-                                   std::vector<NeighborF>& top) {
-  const NeighborF item{
-    squared_euclidean_cross_row_major_float(
-      landmarks, queries, candidate, query, n_features
-    ),
-    candidate
-  };
-  if (static_cast<int>(top.size()) < k) {
-    top.push_back(item);
-    if (static_cast<int>(top.size()) == k) {
-      std::make_heap(top.begin(), top.end(), neighborf_less);
-    }
-  } else if (neighborf_less(item, top.front())) {
-    std::pop_heap(top.begin(), top.end(), neighborf_less);
-    top.back() = item;
-    std::push_heap(top.begin(), top.end(), neighborf_less);
-  }
-}
-
 void write_sorted_top_to_graph(const std::vector<NeighborF>& top,
                                std::vector<int>& graph_indices,
                                std::vector<float>& graph_distances,
@@ -996,30 +913,6 @@ bool insert_heap_top_double(const int candidate,
     return true;
   }
   return false;
-}
-
-void add_probe_center(const float* data,
-                      const std::vector<int>& centers,
-                      const int query,
-                      const int center_slot,
-                      const int n_features,
-                      const int nprobe,
-                      std::vector<NeighborF>& probes) {
-  const int center_row = centers[static_cast<std::size_t>(center_slot)];
-  const NeighborF item{
-    squared_euclidean_row_major_float(data, query, center_row, n_features),
-    center_slot
-  };
-  if (static_cast<int>(probes.size()) < nprobe) {
-    probes.push_back(item);
-    if (static_cast<int>(probes.size()) == nprobe) {
-      std::make_heap(probes.begin(), probes.end(), neighborf_less);
-    }
-  } else if (neighborf_less(item, probes.front())) {
-    std::pop_heap(probes.begin(), probes.end(), neighborf_less);
-    probes.back() = item;
-    std::push_heap(probes.begin(), probes.end(), neighborf_less);
-  }
 }
 
 struct Grid2DIndex {
@@ -1853,492 +1746,9 @@ IntegerMatrix graph_prune_candidate_graph_float32_cpp(SEXP data,
   return out;
 }
 
-// [[Rcpp::export]]
-List landmark_candidate_knn_cpp(NumericMatrix data,
-                                IntegerMatrix projection_indices,
-                                int k,
-                                int bucket_cols,
-                                int query_cols,
-                                bool parallel,
-                                int cores) {
-  const int n = data.nrow();
-  const int n_features = data.ncol();
-  const int projection_k = projection_indices.ncol();
-  if (n < 2) Rcpp::stop("data must have at least two rows");
-  if (projection_indices.nrow() != n) {
-    Rcpp::stop("projection_indices row count must match data");
-  }
-  if (projection_k < 1) Rcpp::stop("projection_indices must have at least one column");
-  if (k < 1 || k >= n) Rcpp::stop("k must be in [1, nrow(data) - 1]");
-  bucket_cols = std::max(1, std::min(bucket_cols, projection_k));
-  query_cols = std::max(1, std::min(query_cols, projection_k));
-
-  int n_landmarks = 0;
-  for (int i = 0; i < n; ++i) {
-    for (int c = 0; c < projection_k; ++c) {
-      const int idx = projection_indices(i, c);
-      if (idx < 1) Rcpp::stop("projection_indices must be 1-based positive integers");
-      n_landmarks = std::max(n_landmarks, idx);
-    }
-  }
-
-  std::vector<double> data_row_major;
-  copy_row_major(data.begin(), data_row_major, n, n_features);
-
-  std::vector<std::vector<int>> buckets(static_cast<std::size_t>(n_landmarks));
-  for (int i = 0; i < n; ++i) {
-    std::vector<int> used;
-    used.reserve(bucket_cols);
-    for (int c = 0; c < bucket_cols; ++c) {
-      const int landmark = projection_indices(i, c) - 1;
-      if (landmark < 0 || landmark >= n_landmarks) continue;
-      if (std::find(used.begin(), used.end(), landmark) != used.end()) continue;
-      used.push_back(landmark);
-      buckets[static_cast<std::size_t>(landmark)].push_back(i);
-    }
-  }
-
-  IntegerMatrix indices(n, k);
-  NumericMatrix distances(n, k);
-  int* indices_ptr = indices.begin();
-  double* distances_ptr = distances.begin();
-  const int n_threads = requested_threads(parallel, cores, n);
-
-  auto write_rows = [&](const int row_start, const int row_end) {
-    std::vector<int> seen(static_cast<std::size_t>(n), 0);
-    int stamp = 1;
-    std::vector<Neighbor> top;
-    top.reserve(k);
-    std::vector<int> used_landmarks;
-    used_landmarks.reserve(query_cols);
-
-    for (int q = row_start; q < row_end; ++q) {
-      top.clear();
-      used_landmarks.clear();
-      if (stamp == std::numeric_limits<int>::max()) {
-        std::fill(seen.begin(), seen.end(), 0);
-        stamp = 1;
-      }
-      ++stamp;
-      seen[static_cast<std::size_t>(q)] = stamp;
-
-      for (int c = 0; c < query_cols; ++c) {
-        const int landmark = projection_indices(q, c) - 1;
-        if (landmark < 0 || landmark >= n_landmarks) continue;
-        if (std::find(used_landmarks.begin(), used_landmarks.end(), landmark) != used_landmarks.end()) {
-          continue;
-        }
-        used_landmarks.push_back(landmark);
-        const std::vector<int>& bucket = buckets[static_cast<std::size_t>(landmark)];
-        for (const int candidate : bucket) {
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          add_candidate_topk(data_row_major.data(), q, candidate, n_features, k, top);
-        }
-      }
-
-      if (static_cast<int>(top.size()) < k) {
-        for (int candidate = 0; candidate < n; ++candidate) {
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          add_candidate_topk(data_row_major.data(), q, candidate, n_features, k, top);
-        }
-      }
-
-      if (static_cast<int>(top.size()) == k) {
-        std::sort_heap(top.begin(), top.end(), neighbor_less);
-      } else {
-        std::sort(top.begin(), top.end(), neighbor_less);
-      }
-      for (int j = 0; j < k; ++j) {
-        indices_ptr[static_cast<std::size_t>(j) * n + q] =
-          top[static_cast<std::size_t>(j)].index + 1;
-        distances_ptr[static_cast<std::size_t>(j) * n + q] =
-          top[static_cast<std::size_t>(j)].distance;
-      }
-    }
-  };
-
-  if (n_threads == 1) {
-    write_rows(0, n);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(n_threads));
-    for (int t = 0; t < n_threads; ++t) {
-      const int start = faissr::chunk_bound(n, t, n_threads);
-      const int end = faissr::chunk_bound(n, t + 1, n_threads);
-      workers.emplace_back(write_rows, start, end);
-    }
-    for (auto& worker : workers) worker.join();
-  }
-
-  return List::create(
-    Rcpp::Named("indices") = indices,
-    Rcpp::Named("distances") = distances,
-    Rcpp::Named("seed_initialization") = "random_projection_window_plus_row_fill",
-    Rcpp::Named("candidate_layout") = "flat_row_major_graph",
-    Rcpp::Named("reverse_storage") = "flat_fixed_width",
-    Rcpp::Named("distance_snapshot_copy") = false
-  );
-}
-
-// [[Rcpp::export]]
-List landmark_candidate_knn_subset_cpp(NumericMatrix data,
-                                       IntegerMatrix projection_indices,
-                                       IntegerVector query_rows,
-                                       int k,
-                                       int bucket_cols,
-                                       int query_cols,
-                                       bool parallel,
-                                       int cores) {
-  const int n = data.nrow();
-  const int n_features = data.ncol();
-  const int projection_k = projection_indices.ncol();
-  const int n_query = query_rows.size();
-  if (n < 2) Rcpp::stop("data must have at least two rows");
-  if (projection_indices.nrow() != n) {
-    Rcpp::stop("projection_indices row count must match data");
-  }
-  if (projection_k < 1) Rcpp::stop("projection_indices must have at least one column");
-  if (n_query < 1) Rcpp::stop("query_rows must contain at least one row");
-  if (k < 1 || k >= n) Rcpp::stop("k must be in [1, nrow(data) - 1]");
-  bucket_cols = std::max(1, std::min(bucket_cols, projection_k));
-  query_cols = std::max(1, std::min(query_cols, projection_k));
-
-  std::vector<int> rows(static_cast<std::size_t>(n_query));
-  for (int i = 0; i < n_query; ++i) {
-    const int row = query_rows[i] - 1;
-    if (row < 0 || row >= n) Rcpp::stop("query_rows must contain 1-based row indices");
-    rows[static_cast<std::size_t>(i)] = row;
-  }
-
-  int n_landmarks = 0;
-  for (int i = 0; i < n; ++i) {
-    for (int c = 0; c < projection_k; ++c) {
-      const int idx = projection_indices(i, c);
-      if (idx < 1) Rcpp::stop("projection_indices must be 1-based positive integers");
-      n_landmarks = std::max(n_landmarks, idx);
-    }
-  }
-
-  std::vector<double> data_row_major;
-  copy_row_major(data.begin(), data_row_major, n, n_features);
-
-  std::vector<std::vector<int>> buckets(static_cast<std::size_t>(n_landmarks));
-  for (int i = 0; i < n; ++i) {
-    std::vector<int> used;
-    used.reserve(bucket_cols);
-    for (int c = 0; c < bucket_cols; ++c) {
-      const int landmark = projection_indices(i, c) - 1;
-      if (landmark < 0 || landmark >= n_landmarks) continue;
-      if (std::find(used.begin(), used.end(), landmark) != used.end()) continue;
-      used.push_back(landmark);
-      buckets[static_cast<std::size_t>(landmark)].push_back(i);
-    }
-  }
-
-  IntegerMatrix indices(n_query, k);
-  NumericMatrix distances(n_query, k);
-  int* indices_ptr = indices.begin();
-  double* distances_ptr = distances.begin();
-  const int n_threads = requested_threads(parallel, cores, n_query);
-
-  auto write_rows = [&](const int row_start, const int row_end) {
-    std::vector<int> seen(static_cast<std::size_t>(n), 0);
-    int stamp = 1;
-    std::vector<Neighbor> top;
-    top.reserve(k);
-    std::vector<int> used_landmarks;
-    used_landmarks.reserve(query_cols);
-
-    for (int local_q = row_start; local_q < row_end; ++local_q) {
-      const int q = rows[static_cast<std::size_t>(local_q)];
-      top.clear();
-      used_landmarks.clear();
-      if (stamp == std::numeric_limits<int>::max()) {
-        std::fill(seen.begin(), seen.end(), 0);
-        stamp = 1;
-      }
-      ++stamp;
-      seen[static_cast<std::size_t>(q)] = stamp;
-
-      for (int c = 0; c < query_cols; ++c) {
-        const int landmark = projection_indices(q, c) - 1;
-        if (landmark < 0 || landmark >= n_landmarks) continue;
-        if (std::find(used_landmarks.begin(), used_landmarks.end(), landmark) != used_landmarks.end()) {
-          continue;
-        }
-        used_landmarks.push_back(landmark);
-        const std::vector<int>& bucket = buckets[static_cast<std::size_t>(landmark)];
-        for (const int candidate : bucket) {
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          add_candidate_topk(data_row_major.data(), q, candidate, n_features, k, top);
-        }
-      }
-
-      if (static_cast<int>(top.size()) < k) {
-        for (int candidate = 0; candidate < n; ++candidate) {
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          add_candidate_topk(data_row_major.data(), q, candidate, n_features, k, top);
-        }
-      }
-
-      if (static_cast<int>(top.size()) == k) {
-        std::sort_heap(top.begin(), top.end(), neighbor_less);
-      } else {
-        std::sort(top.begin(), top.end(), neighbor_less);
-      }
-      for (int j = 0; j < k; ++j) {
-        indices_ptr[static_cast<std::size_t>(j) * n_query + local_q] =
-          top[static_cast<std::size_t>(j)].index + 1;
-        distances_ptr[static_cast<std::size_t>(j) * n_query + local_q] =
-          top[static_cast<std::size_t>(j)].distance;
-      }
-    }
-  };
-
-  if (n_threads == 1) {
-    write_rows(0, n_query);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(n_threads));
-    for (int t = 0; t < n_threads; ++t) {
-      const int start = faissr::chunk_bound(n_query, t, n_threads);
-      const int end = faissr::chunk_bound(n_query, t + 1, n_threads);
-      workers.emplace_back(write_rows, start, end);
-    }
-    for (auto& worker : workers) worker.join();
-  }
-
-  return List::create(
-    Rcpp::Named("indices") = indices,
-    Rcpp::Named("distances") = distances,
-    Rcpp::Named("row_ids") = query_rows
-  );
-}
-
-// [[Rcpp::export]]
-List landmark_projection_knn_approx_cpp(NumericMatrix landmarks,
-                                        NumericMatrix queries,
-                                        int k,
-                                        int n_projections,
-                                        int window,
-                                        int seed,
-                                        bool parallel,
-                                        int cores) {
-  const int n_landmarks = landmarks.nrow();
-  const int n_queries = queries.nrow();
-  const int n_features = landmarks.ncol();
-  if (n_landmarks < 1) Rcpp::stop("landmarks must have at least one row");
-  if (n_queries < 1) Rcpp::stop("queries must have at least one row");
-  if (n_features < 1) Rcpp::stop("landmarks must have at least one column");
-  if (queries.ncol() != n_features) {
-    Rcpp::stop("landmarks and queries must have the same number of columns");
-  }
-  if (k < 1 || k > n_landmarks) Rcpp::stop("k must be in [1, nrow(landmarks)]");
-  n_projections = std::max(1, std::min(n_projections, 64));
-  window = std::max(1, std::min(window, n_landmarks));
-  const int n_threads = requested_threads(parallel, cores, n_queries);
-
-  std::vector<float> landmark_data;
-  std::vector<float> query_data;
-  copy_row_major_float(landmarks.begin(), landmark_data, n_landmarks, n_features);
-  copy_row_major_float(queries.begin(), query_data, n_queries, n_features);
-
-  std::vector<float> projection_vectors(
-    static_cast<std::size_t>(n_projections) * n_features,
-    0.0f
-  );
-  const int axis_projections = std::min(n_features, std::min(n_projections, 8));
-  for (int pidx = 0; pidx < axis_projections; ++pidx) {
-    projection_vectors[static_cast<std::size_t>(pidx) * n_features + pidx] = 1.0f;
-  }
-  std::mt19937 rng(static_cast<std::uint32_t>(seed));
-  std::normal_distribution<float> normal(0.0f, 1.0f);
-  for (int pidx = axis_projections; pidx < n_projections; ++pidx) {
-    float norm_sq = 0.0f;
-    float* vec = projection_vectors.data() + static_cast<std::size_t>(pidx) * n_features;
-    for (int c = 0; c < n_features; ++c) {
-      vec[c] = normal(rng);
-      norm_sq += vec[c] * vec[c];
-    }
-    const float inv_norm = norm_sq > 0.0f ? 1.0f / std::sqrt(norm_sq) : 1.0f;
-    for (int c = 0; c < n_features; ++c) vec[c] *= inv_norm;
-  }
-
-  std::vector<std::vector<ProjectionScore>> landmark_scores(
-    static_cast<std::size_t>(n_projections)
-  );
-  std::vector<float> query_scores(
-    static_cast<std::size_t>(n_projections) * n_queries,
-    0.0f
-  );
-
-  auto score_projection_range = [&](const int projection_start, const int projection_end) {
-    for (int pidx = projection_start; pidx < projection_end; ++pidx) {
-      const float* vec = projection_vectors.data() + static_cast<std::size_t>(pidx) * n_features;
-      std::vector<ProjectionScore>& scores = landmark_scores[static_cast<std::size_t>(pidx)];
-      scores.resize(static_cast<std::size_t>(n_landmarks));
-      for (int i = 0; i < n_landmarks; ++i) {
-        const float* row = landmark_data.data() + static_cast<std::size_t>(i) * n_features;
-        float score = 0.0f;
-        for (int c = 0; c < n_features; ++c) score += row[c] * vec[c];
-        scores[static_cast<std::size_t>(i)] = ProjectionScore{score, i};
-      }
-      std::sort(scores.begin(), scores.end(), projection_score_less);
-
-      float* query_score = query_scores.data() + static_cast<std::size_t>(pidx) * n_queries;
-      for (int q = 0; q < n_queries; ++q) {
-        const float* row = query_data.data() + static_cast<std::size_t>(q) * n_features;
-        float score = 0.0f;
-        for (int c = 0; c < n_features; ++c) score += row[c] * vec[c];
-        query_score[q] = score;
-      }
-    }
-  };
-
-  const double score_work = static_cast<double>(n_projections) *
-    static_cast<double>(n_landmarks + n_queries) *
-    static_cast<double>(n_features);
-  const int score_threads = score_work >= 10000000.0
-    ? std::max(1, std::min(n_threads, n_projections))
-    : 1;
-  if (score_threads == 1) {
-    score_projection_range(0, n_projections);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(score_threads));
-    for (int t = 0; t < score_threads; ++t) {
-      const int start = faissr::chunk_bound(n_projections, t, score_threads);
-      const int end = faissr::chunk_bound(n_projections, t + 1, score_threads);
-      workers.emplace_back(score_projection_range, start, end);
-    }
-    for (auto& worker : workers) worker.join();
-  }
-
-  IntegerMatrix indices(n_queries, k);
-  NumericMatrix distances(n_queries, k);
-  int* indices_ptr = indices.begin();
-  double* distances_ptr = distances.begin();
-  const double visited_stamp_mb =
-    static_cast<double>(n_landmarks) * static_cast<double>(sizeof(std::uint16_t)) /
-    (1024.0 * 1024.0);
-
-  auto write_rows = [&](const int row_start, const int row_end) {
-    std::vector<std::uint16_t> seen(static_cast<std::size_t>(n_landmarks), 0);
-    std::uint16_t stamp = 0;
-    std::vector<NeighborF> top;
-    top.reserve(static_cast<std::size_t>(k));
-
-    for (int q = row_start; q < row_end; ++q) {
-      top.clear();
-      if (stamp == std::numeric_limits<std::uint16_t>::max()) {
-        std::fill(seen.begin(), seen.end(), 0);
-        stamp = 1;
-      } else {
-        ++stamp;
-      }
-
-      for (int pidx = 0; pidx < n_projections; ++pidx) {
-        const std::vector<ProjectionScore>& scores =
-          landmark_scores[static_cast<std::size_t>(pidx)];
-        const float score = query_scores[static_cast<std::size_t>(pidx) * n_queries + q];
-        const auto it = std::lower_bound(
-          scores.begin(),
-          scores.end(),
-          score,
-          [](const ProjectionScore& item, const float value) {
-            return item.score < value;
-          }
-        );
-        const int pos = static_cast<int>(it - scores.begin());
-        const int lo = std::max(0, pos - window);
-        const int hi = std::min(n_landmarks - 1, pos + window);
-        for (int s = lo; s <= hi; ++s) {
-          const int candidate = scores[static_cast<std::size_t>(s)].index;
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          add_projection_candidate_topk(
-            landmark_data.data(),
-            query_data.data(),
-            q,
-            candidate,
-            n_features,
-            k,
-            top
-          );
-        }
-      }
-
-      if (static_cast<int>(top.size()) < k) {
-        for (int candidate = 0; candidate < n_landmarks; ++candidate) {
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          add_projection_candidate_topk(
-            landmark_data.data(),
-            query_data.data(),
-            q,
-            candidate,
-            n_features,
-            k,
-            top
-          );
-        }
-      }
-
-      if (static_cast<int>(top.size()) == k) {
-        std::sort_heap(top.begin(), top.end(), neighborf_less);
-      } else {
-        std::sort(top.begin(), top.end(), neighborf_less);
-      }
-      for (int j = 0; j < k; ++j) {
-        const NeighborF& item = top[static_cast<std::size_t>(j)];
-        indices_ptr[static_cast<std::size_t>(j) * n_queries + q] = item.index + 1;
-        distances_ptr[static_cast<std::size_t>(j) * n_queries + q] =
-          std::sqrt(std::max(static_cast<double>(item.distance), 0.0));
-      }
-    }
-  };
-
-  if (n_threads == 1) {
-    write_rows(0, n_queries);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(n_threads));
-    for (int t = 0; t < n_threads; ++t) {
-      const int start = faissr::chunk_bound(n_queries, t, n_threads);
-      const int end = faissr::chunk_bound(n_queries, t + 1, n_threads);
-      workers.emplace_back(write_rows, start, end);
-    }
-    for (auto& worker : workers) worker.join();
-  }
-
-  return List::create(
-    Rcpp::Named("indices") = indices,
-    Rcpp::Named("distances") = distances,
-    Rcpp::Named("n_projections") = n_projections,
-    Rcpp::Named("window") = window,
-    Rcpp::Named("n_threads") = n_threads,
-    Rcpp::Named("score_threads") = score_threads,
-    Rcpp::Named("visited_stamp_mb_per_thread") = visited_stamp_mb
-  );
-}
-
-// [[Rcpp::export]]
-List nndescent_self_knn_cpp(NumericMatrix data,
-                            int k,
-                            int pool_size,
-                            int n_iters,
-                            int max_candidates,
-                            int n_random_projections,
-                            int seed,
-                            bool parallel,
-                            int cores,
-                            std::string metric) {
-  const int n = data.nrow();
-  const int n_features = data.ncol();
+static List nndescent_rows(const float* x, int n, int n_features, int k,
+    int pool_size, int n_iters, int max_candidates, int n_random_projections,
+    int seed, bool parallel, int cores, const std::string& metric) {
   if (n < 2) Rcpp::stop("data must have at least two rows");
   if (k < 1 || k >= n) Rcpp::stop("k must be in [1, nrow(data) - 1]");
   const DistanceKind distance_kind = distance_kind_from_method(metric);
@@ -2350,10 +1760,6 @@ List nndescent_self_knn_cpp(NumericMatrix data,
   n_iters = std::max(0, n_iters);
   max_candidates = std::max(pool_size, std::min(max_candidates, n - 1));
   n_random_projections = std::max(1, n_random_projections);
-
-  std::vector<float> data_row_major;
-  copy_row_major_float(data.begin(), data_row_major, n, n_features);
-  const float* x = data_row_major.data();
 
   std::vector<int> graph_indices(static_cast<std::size_t>(n) * pool_size, -1);
   std::vector<float> graph_distances(
@@ -2386,7 +1792,7 @@ List nndescent_self_knn_cpp(NumericMatrix data,
     for (int pos = 0; pos < n; ++pos) {
       const int query = scores[static_cast<std::size_t>(pos)].second;
       const int lo = std::max(0, pos - projection_window);
-      const int hi = std::min(n - 1, pos + projection_window);
+      const int hi = pos + std::min(n - 1 - pos, projection_window);
       std::vector<NeighborF>& top = init_top[static_cast<std::size_t>(query)];
       for (int other_pos = lo; other_pos <= hi; ++other_pos) {
         if (other_pos == pos) continue;
@@ -2399,11 +1805,13 @@ List nndescent_self_knn_cpp(NumericMatrix data,
   }
 
   for (int i = 0; i < n; ++i) {
-    std::mt19937 row_rng(static_cast<unsigned int>(seed + 104729 * (i + 1)));
+    // Compute the row seed modulo 2^32, even for large row numbers.
+    std::mt19937 row_rng(static_cast<std::uint32_t>(seed) +
+      104729u * (static_cast<std::uint32_t>(i) + 1u));
     std::uniform_int_distribution<int> uniform(0, n - 1);
     std::vector<NeighborF>& top = init_top[static_cast<std::size_t>(i)];
-    int attempts = 0;
-    while (static_cast<int>(top.size()) < pool_size && attempts < pool_size * 32) {
+    std::int64_t attempts = 0;
+    while (static_cast<int>(top.size()) < pool_size && attempts < 32LL * pool_size) {
       insert_sorted_top_float(
         x, i, uniform(row_rng), n_features, pool_size, top, distance_kind
       );
@@ -2420,7 +1828,7 @@ List nndescent_self_knn_cpp(NumericMatrix data,
   init_top.shrink_to_fit();
 
   const int n_threads = requested_threads(parallel, cores, n);
-  const int reverse_limit = std::max(pool_size, std::min(max_candidates, pool_size * 2));
+  const int reverse_limit = pool_size + std::min(pool_size, max_candidates - pool_size);
 
   for (int iter = 0; iter < n_iters; ++iter) {
     const std::vector<int> old_indices = graph_indices;
@@ -2539,6 +1947,25 @@ List nndescent_self_knn_cpp(NumericMatrix data,
 }
 
 // [[Rcpp::export]]
+List nndescent_self_knn_cpp(NumericMatrix data,
+                            int k,
+                            int pool_size,
+                            int n_iters,
+                            int max_candidates,
+                            int n_random_projections,
+                            int seed,
+                            bool parallel,
+                            int cores,
+                            std::string metric) {
+  const int n = data.nrow();
+  const int n_features = data.ncol();
+  std::vector<float> rows;
+  copy_row_major_float(data.begin(), rows, n, n_features);
+  return nndescent_rows(rows.data(), n, n_features, k, pool_size, n_iters,
+    max_candidates, n_random_projections, seed, parallel, cores, metric);
+}
+
+// [[Rcpp::export]]
 List nndescent_self_knn_float32_cpp(SEXP data,
                                     int k,
                                     int pool_size,
@@ -2552,363 +1979,13 @@ List nndescent_self_knn_float32_cpp(SEXP data,
   MatrixViewF32 view = make_row_major_float32_view(data, "data");
   const int n = view.nrow;
   const int n_features = view.ncol;
-  if (n < 2) Rcpp::stop("data must have at least two rows");
-  if (k < 1 || k >= n) Rcpp::stop("k must be in [1, nrow(data) - 1]");
-  const DistanceKind distance_kind = distance_kind_from_method(metric);
-  if (distance_kind != DistanceKind::Euclidean &&
-      distance_kind != DistanceKind::InnerProduct) {
-    Rcpp::stop("native CPU NN-descent supports euclidean or inner_product metrics");
-  }
-  pool_size = std::max(k, std::min(pool_size, n - 1));
-  n_iters = std::max(0, n_iters);
-  max_candidates = std::max(pool_size, std::min(max_candidates, n - 1));
-  n_random_projections = std::max(1, n_random_projections);
-
-  const float* x = view.data;
-  std::vector<int> graph_indices(static_cast<std::size_t>(n) * pool_size, -1);
-  std::vector<float> graph_distances(
-    static_cast<std::size_t>(n) * pool_size,
-    std::numeric_limits<float>::infinity()
-  );
-  std::vector<std::vector<NeighborF>> init_top(static_cast<std::size_t>(n));
-  for (int i = 0; i < n; ++i) {
-    init_top[static_cast<std::size_t>(i)].reserve(pool_size);
-  }
-
-  std::mt19937 rng(static_cast<unsigned int>(seed));
-  std::normal_distribution<float> normal(0.0f, 1.0f);
-  const int projection_window = std::max(4, std::min(32, pool_size / 2));
-  std::vector<float> direction(static_cast<std::size_t>(n_features));
-  std::vector<std::pair<float, int>> scores(static_cast<std::size_t>(n));
-
-  for (int proj = 0; proj < n_random_projections; ++proj) {
-    for (int c = 0; c < n_features; ++c) direction[static_cast<std::size_t>(c)] = normal(rng);
-    for (int i = 0; i < n; ++i) {
-      const float* row = x + static_cast<std::size_t>(i) * n_features;
-      float score = 0.0f;
-      for (int c = 0; c < n_features; ++c) score += row[c] * direction[static_cast<std::size_t>(c)];
-      scores[static_cast<std::size_t>(i)] = std::make_pair(score, i);
-    }
-    std::sort(scores.begin(), scores.end(), [](const auto& a, const auto& b) {
-      if (a.first == b.first) return a.second < b.second;
-      return a.first < b.first;
-    });
-    for (int pos = 0; pos < n; ++pos) {
-      const int query = scores[static_cast<std::size_t>(pos)].second;
-      const int lo = std::max(0, pos - projection_window);
-      const int hi = std::min(n - 1, pos + projection_window);
-      std::vector<NeighborF>& top = init_top[static_cast<std::size_t>(query)];
-      for (int other_pos = lo; other_pos <= hi; ++other_pos) {
-        if (other_pos == pos) continue;
-        const int candidate = scores[static_cast<std::size_t>(other_pos)].second;
-        insert_sorted_top_float(
-          x, query, candidate, n_features, pool_size, top, distance_kind
-        );
-      }
-    }
-  }
-
-  for (int i = 0; i < n; ++i) {
-    std::mt19937 row_rng(static_cast<unsigned int>(seed + 104729 * (i + 1)));
-    std::uniform_int_distribution<int> uniform(0, n - 1);
-    std::vector<NeighborF>& top = init_top[static_cast<std::size_t>(i)];
-    int attempts = 0;
-    while (static_cast<int>(top.size()) < pool_size && attempts < pool_size * 32) {
-      insert_sorted_top_float(
-        x, i, uniform(row_rng), n_features, pool_size, top, distance_kind
-      );
-      ++attempts;
-    }
-    for (int candidate = 0; static_cast<int>(top.size()) < pool_size && candidate < n; ++candidate) {
-      insert_sorted_top_float(
-        x, i, candidate, n_features, pool_size, top, distance_kind
-      );
-    }
-    write_sorted_top_to_graph(top, graph_indices, graph_distances, i, pool_size);
-  }
-  init_top.clear();
-  init_top.shrink_to_fit();
-
-  const int n_threads = requested_threads(parallel, cores, n);
-  const int reverse_limit = std::max(pool_size, std::min(max_candidates, pool_size * 2));
-
-  for (int iter = 0; iter < n_iters; ++iter) {
-    const std::vector<int> old_indices = graph_indices;
-    std::vector<int> reverse_counts;
-    std::vector<int> reverse_values;
-    build_limited_reverse_graph(
-      old_indices,
-      n,
-      pool_size,
-      reverse_limit,
-      reverse_counts,
-      reverse_values
-    );
-
-    auto refine_rows = [&](const int row_start, const int row_end) {
-      std::vector<int> seen(static_cast<std::size_t>(n), 0);
-      std::vector<NeighborF> top;
-      top.reserve(pool_size);
-      int stamp = 1;
-
-      auto consider = [&](const int query,
-                          const int candidate,
-                          int& candidate_count) {
-        if (candidate < 0 || candidate >= n || candidate == query) return;
-        if (candidate_count >= max_candidates) return;
-        if (seen[static_cast<std::size_t>(candidate)] == stamp) return;
-        seen[static_cast<std::size_t>(candidate)] = stamp;
-        ++candidate_count;
-        insert_sorted_top_float(
-          x, query, candidate, n_features, pool_size, top, distance_kind
-        );
-      };
-
-      for (int q = row_start; q < row_end; ++q) {
-        if (stamp == std::numeric_limits<int>::max()) {
-          std::fill(seen.begin(), seen.end(), 0);
-          stamp = 1;
-        }
-        ++stamp;
-        top.clear();
-        seen[static_cast<std::size_t>(q)] = stamp;
-        int candidate_count = 0;
-
-        const std::size_t row_base = static_cast<std::size_t>(q) * pool_size;
-        for (int j = 0; j < pool_size; ++j) {
-          const int nb = old_indices[row_base + j];
-          if (nb < 0) continue;
-          seen[static_cast<std::size_t>(nb)] = stamp;
-          top.push_back(NeighborF{graph_distances[row_base + j], nb});
-        }
-        std::sort(top.begin(), top.end(), neighborf_less);
-
-        for (int j = 0; j < pool_size && candidate_count < max_candidates; ++j) {
-          const int nb = old_indices[row_base + j];
-          if (nb < 0 || nb >= n) continue;
-          const std::size_t nb_base = static_cast<std::size_t>(nb) * pool_size;
-          for (int t = 0; t < pool_size && candidate_count < max_candidates; ++t) {
-            consider(q, old_indices[nb_base + t], candidate_count);
-          }
-        }
-
-        const int rev_count = reverse_counts[static_cast<std::size_t>(q)];
-        const std::size_t rev_base = static_cast<std::size_t>(q) * reverse_limit;
-        for (int rev_pos = 0; rev_pos < rev_count; ++rev_pos) {
-          if (candidate_count >= max_candidates) break;
-          const int nb = reverse_values[rev_base + rev_pos];
-          consider(q, nb, candidate_count);
-          const std::size_t nb_base = static_cast<std::size_t>(nb) * pool_size;
-          for (int t = 0; t < pool_size && candidate_count < max_candidates; ++t) {
-            consider(q, old_indices[nb_base + t], candidate_count);
-          }
-        }
-
-        write_sorted_top_to_graph(top, graph_indices, graph_distances, q, pool_size);
-      }
-    };
-
-    if (n_threads == 1) {
-      refine_rows(0, n);
-    } else {
-      std::vector<std::thread> workers;
-      workers.reserve(static_cast<std::size_t>(n_threads));
-      for (int t = 0; t < n_threads; ++t) {
-        const int start = faissr::chunk_bound(n, t, n_threads);
-        const int end = faissr::chunk_bound(n, t + 1, n_threads);
-        workers.emplace_back(refine_rows, start, end);
-      }
-      for (auto& worker : workers) worker.join();
-    }
-  }
-
-  IntegerMatrix indices(n, k);
-  NumericMatrix distances(n, k);
-  int* indices_ptr = indices.begin();
-  double* distances_ptr = distances.begin();
-  for (int i = 0; i < n; ++i) {
-    const std::size_t base = static_cast<std::size_t>(i) * pool_size;
-    for (int j = 0; j < k; ++j) {
-      const int idx = graph_indices[base + j];
-      indices_ptr[static_cast<std::size_t>(j) * n + i] = idx + 1;
-      double distance = static_cast<double>(graph_distances[base + j]);
-      if (distance_kind == DistanceKind::InnerProduct) {
-        const double row_best = static_cast<double>(graph_distances[base]);
-        distance = std::max(distance - row_best, 0.0);
-      } else {
-        distance = std::sqrt(std::max(distance, 0.0));
-      }
-      distances_ptr[static_cast<std::size_t>(j) * n + i] = distance;
-    }
-  }
-
-  return List::create(
-    Rcpp::Named("indices") = indices,
-    Rcpp::Named("distances") = distances,
-    Rcpp::Named("input_type") = "float32",
-    Rcpp::Named("input_layout") = view.layout,
-    Rcpp::Named("input_owns_data") = view.owns_data,
-    Rcpp::Named("float32_compatibility_conversion") = view.compatibility_conversion
-  );
-}
-
-// [[Rcpp::export]]
-List ivf_self_knn_cpp(NumericMatrix data,
-                      int k,
-                      int nlist,
-                      int nprobe,
-                      int seed,
-                      bool parallel,
-                      int cores) {
-  const int n = data.nrow();
-  const int n_features = data.ncol();
-  if (n < 2) Rcpp::stop("data must have at least two rows");
-  if (k < 1 || k >= n) Rcpp::stop("k must be in [1, nrow(data) - 1]");
-  nlist = std::max(1, std::min(nlist, n));
-  nprobe = std::max(1, std::min(nprobe, nlist));
-
-  std::vector<float> data_row_major;
-  copy_row_major_float(data.begin(), data_row_major, n, n_features);
-  const float* x = data_row_major.data();
-
-  std::vector<int> centers(static_cast<std::size_t>(n));
-  std::iota(centers.begin(), centers.end(), 0);
-  std::mt19937 rng(static_cast<unsigned int>(seed));
-  std::shuffle(centers.begin(), centers.end(), rng);
-  centers.resize(static_cast<std::size_t>(nlist));
-  std::sort(centers.begin(), centers.end());
-
-  const int n_threads = requested_threads(parallel, cores, n);
-  std::vector<int> assignment(static_cast<std::size_t>(n), 0);
-
-  auto assign_rows = [&](const int row_start, const int row_end) {
-    for (int i = row_start; i < row_end; ++i) {
-      int best_slot = 0;
-      float best_dist = squared_euclidean_row_major_float(
-        x, i, centers[0], n_features
-      );
-      for (int c = 1; c < nlist; ++c) {
-        const float dist = squared_euclidean_row_major_float(
-          x, i, centers[static_cast<std::size_t>(c)], n_features
-        );
-        if (dist < best_dist ||
-            (dist == best_dist && centers[static_cast<std::size_t>(c)] < centers[static_cast<std::size_t>(best_slot)])) {
-          best_dist = dist;
-          best_slot = c;
-        }
-      }
-      assignment[static_cast<std::size_t>(i)] = best_slot;
-    }
-  };
-
-  if (n_threads == 1) {
-    assign_rows(0, n);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(n_threads));
-    for (int t = 0; t < n_threads; ++t) {
-      const int start = faissr::chunk_bound(n, t, n_threads);
-      const int end = faissr::chunk_bound(n, t + 1, n_threads);
-      workers.emplace_back(assign_rows, start, end);
-    }
-    for (auto& worker : workers) worker.join();
-  }
-
-  std::vector<std::vector<int>> buckets(static_cast<std::size_t>(nlist));
-  for (int i = 0; i < n; ++i) {
-    buckets[static_cast<std::size_t>(assignment[static_cast<std::size_t>(i)])].push_back(i);
-  }
-
-  IntegerMatrix indices(n, k);
-  NumericMatrix distances(n, k);
-  int* indices_ptr = indices.begin();
-  double* distances_ptr = distances.begin();
-
-  auto query_rows = [&](const int row_start, const int row_end) {
-    std::vector<int> seen(static_cast<std::size_t>(n), 0);
-    int stamp = 1;
-    std::vector<NeighborF> probes;
-    probes.reserve(static_cast<std::size_t>(nprobe));
-    std::vector<NeighborF> top;
-    top.reserve(static_cast<std::size_t>(k));
-
-    for (int q = row_start; q < row_end; ++q) {
-      if (stamp == std::numeric_limits<int>::max()) {
-        std::fill(seen.begin(), seen.end(), 0);
-        stamp = 1;
-      }
-      ++stamp;
-      seen[static_cast<std::size_t>(q)] = stamp;
-      probes.clear();
-      top.clear();
-
-      for (int c = 0; c < nlist; ++c) {
-        add_probe_center(x, centers, q, c, n_features, nprobe, probes);
-      }
-      if (static_cast<int>(probes.size()) == nprobe) {
-        std::sort_heap(probes.begin(), probes.end(), neighborf_less);
-      } else {
-        std::sort(probes.begin(), probes.end(), neighborf_less);
-      }
-
-      for (const NeighborF& probe : probes) {
-        const int slot = probe.index;
-        const std::vector<int>& bucket = buckets[static_cast<std::size_t>(slot)];
-        for (const int candidate : bucket) {
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          insert_sorted_top_float(x, q, candidate, n_features, k, top);
-        }
-      }
-
-      if (static_cast<int>(top.size()) < k) {
-        for (int candidate = 0; candidate < n; ++candidate) {
-          if (seen[static_cast<std::size_t>(candidate)] == stamp) continue;
-          seen[static_cast<std::size_t>(candidate)] = stamp;
-          insert_sorted_top_float(x, q, candidate, n_features, k, top);
-          if (static_cast<int>(top.size()) >= k) {
-            const float worst = top.back().distance;
-            if (std::isfinite(worst) && candidate > q + k * 16) {
-              break;
-            }
-          }
-        }
-      }
-      if (static_cast<int>(top.size()) < k) {
-        for (int candidate = 0; candidate < n; ++candidate) {
-          insert_sorted_top_float(x, q, candidate, n_features, k, top);
-          if (static_cast<int>(top.size()) == k) break;
-        }
-      }
-
-      for (int j = 0; j < k; ++j) {
-        const NeighborF& item = top[static_cast<std::size_t>(j)];
-        indices_ptr[static_cast<std::size_t>(j) * n + q] = item.index + 1;
-        distances_ptr[static_cast<std::size_t>(j) * n + q] =
-          std::sqrt(std::max(static_cast<double>(item.distance), 0.0));
-      }
-    }
-  };
-
-  if (n_threads == 1) {
-    query_rows(0, n);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(n_threads));
-    for (int t = 0; t < n_threads; ++t) {
-      const int start = faissr::chunk_bound(n, t, n_threads);
-      const int end = faissr::chunk_bound(n, t + 1, n_threads);
-      workers.emplace_back(query_rows, start, end);
-    }
-    for (auto& worker : workers) worker.join();
-  }
-
-  return List::create(
-    Rcpp::Named("indices") = indices,
-    Rcpp::Named("distances") = distances,
-    Rcpp::Named("nlist") = nlist,
-    Rcpp::Named("nprobe") = nprobe
-  );
+  List result = nndescent_rows(view.data, n, n_features, k, pool_size, n_iters,
+    max_candidates, n_random_projections, seed, parallel, cores, metric);
+  result["input_type"] = "float32";
+  result["input_layout"] = view.layout;
+  result["input_owns_data"] = view.owns_data;
+  result["float32_compatibility_conversion"] = view.compatibility_conversion;
+  return result;
 }
 
 // [[Rcpp::export]]

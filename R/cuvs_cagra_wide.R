@@ -158,8 +158,6 @@ cuvs_cagra_wide_file <- function(source, k, batch, memory_limit,
         file_cagra_search_cpp(pointer, first, count)
     index$query_batch <- function(query, first, count)
         file_cagra_query_cpp(pointer, query, first, count)
-    index$set_search <- function(width, queue)
-        file_cagra_set_search_cpp(pointer, width, queue)
     index$release <- function() file_cagra_release_cpp(pointer)
     index$params <- c(params, list(graph_degree = index$graph_degree,
         intermediate_degree = index$intermediate_graph_degree,
@@ -244,8 +242,6 @@ cuvs_cagra_wide_file_multi <- function(source, k, batch, memory_limit,
         found
     }
     index$search_timing <- function() timing
-    index$set_search <- function(width, queue)
-        file_cagra_set_search_cpp(pointer, width, queue)
     index$release <- function() file_cagra_multi_release_cpp(pointer)
     index$params <- list(width = params$width, queue = params$queue,
         builder = "nn_descent", graph_degree = degree,

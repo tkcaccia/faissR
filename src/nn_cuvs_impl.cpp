@@ -1574,27 +1574,6 @@ Result take_cagra_result(std::future<Result>& task, bool on_main = true) {
 
 } // namespace
 
-List cuvs_file_cagra_set_search_impl(SEXP pointer, int width, int queue) {
-  const auto set = [&](FileCagraIndex& index) {
-    if (width < 1 || width > 64 || queue <= index.k || queue > 4096) {
-      Rcpp::stop("Invalid CUDA CAGRA file search width or queue");
-    }
-    index.search.get()->search_width = static_cast<std::size_t>(width);
-    index.search.get()->itopk_size = static_cast<std::size_t>(queue);
-  };
-  if (TYPEOF(pointer) == EXTPTRSXP &&
-      R_ExternalPtrTag(pointer) == file_cagra_multi_tag()) {
-    auto& multi = file_cagra_multi_pointer(pointer);
-    for (auto& shard : multi.builds) set(*shard.index);
-  } else {
-    auto& index = *file_cagra_pointer(pointer);
-    validate_cagra_device(index);
-    set(index);
-  }
-  return List::create(Rcpp::Named("width") = width,
-    Rcpp::Named("queue") = queue);
-}
-
 static List build_cagra_group(int n, int p, int k, int batch,
     faissr::CagraLimits limit, int width, int queue, bool nn_descent,
     int graph_degree, int intermediate_degree,
