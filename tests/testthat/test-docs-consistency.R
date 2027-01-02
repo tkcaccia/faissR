@@ -195,13 +195,13 @@ test_that("public API excludes retired wrapper and platform-specific helper name
   expect_false(any(retired_exports %in% man_topics))
 })
 
-test_that("R source documentation and function signatures do not contain duplicate arguments", {
+test_that("R source documentation does not contain duplicate arguments", {
   r_dir <- test_path("../../R")
-  if (!dir.exists(r_dir)) {
+  r_files <- list.files(r_dir, pattern = "[.]R$", full.names = TRUE)
+  if (!dir.exists(r_dir) ||
+      (!length(r_files) && file.exists(file.path(r_dir, "faissR.rdb")))) {
     skip("R source files are not available in this installed-package test context.")
   }
-
-  r_files <- list.files(r_dir, pattern = "[.]R$", full.names = TRUE)
   expect_gt(length(r_files), 0L)
   for (file in r_files) {
     lines <- readLines(file, warn = FALSE)
@@ -232,7 +232,9 @@ test_that("R source documentation and function signatures do not contain duplica
       block_start <- NA_integer_
     }
   }
+})
 
+test_that("namespace functions do not contain duplicate arguments", {
   ns <- asNamespace("faissR")
   function_names <- ls(ns, all.names = TRUE)
   for (name in function_names) {
