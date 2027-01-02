@@ -54,6 +54,15 @@ compact_cagra_raw_batch <- function(n, columns, k, profile,
     as.integer(max(1L, sizes[sizes <= usable]))
 }
 
+compact_group_methods <- function(groups) {
+    fields <- c("candidate_order", "shortlist_merge")
+    summarize <- function(field) {
+        methods <- unique(vapply(groups, `[[`, "", field))
+        if (length(methods) == 1L) methods else "mixed"
+    }
+    lapply(stats::setNames(fields, fields), summarize)
+}
+
 cagra_file_compact_raw_groups <- function(source, k, device_limit, target,
         n_threads, consume, host_limit) {
     stopifnot(is.function(consume))
@@ -80,8 +89,9 @@ cagra_file_compact_raw_groups <- function(source, k, device_limit, target,
             plan, scale, firsts[[i]], counts[[i]], i, consume)
     })
     total <- function(name) sum(vapply(groups, "[[", numeric(1L), name))
-    params <- groups[[1L]][c("candidate_order", "search_width", "search_queue",
+    params <- groups[[1L]][c("search_width", "search_queue",
         "search_candidates", "rerank_shortlist", "nn_descent_iterations")]
+    params <- c(params, compact_group_methods(groups))
     params$builder <- "nn_descent"
     params$target_recall <- target
     params$query_batch_rows <- batch
@@ -118,9 +128,12 @@ compact_raw_group <- function(source, k, batch, workers, host_limit, plan,
         reference_first = first_reference, reference_rows = count,
         scale = scale, bounded_rerank = TRUE,
         group_layout_budget = plan$group_layout$budget_bytes)
+    cached <- fit$cached_reference_bytes
+    stopifnot(length(cached) == 1L, cached %in% c(0, 4 * count * source$ncol))
+    order <- if (cached > 0) "cached_reference" else "in_place_radix"
     stopifnot(next_row == as.double(source$nrow) + 1,
         identical(fit$backend_used, "cuda_cuvs_cagra_compact_reference_wave"),
-        identical(fit$candidate_order, "in_place_radix"))
+        identical(fit$candidate_order, order))
     fit$rerank_seconds <- max(0, fit$rerank_and_consume_seconds - merge)
     fit$merge_write_seconds <- merge
     fit

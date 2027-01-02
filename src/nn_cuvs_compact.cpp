@@ -1,5 +1,13 @@
 #include "nn_cagra_compact.hpp"
 #include "nn_cagra_rerank.hpp"
+#include "nn_cagra_expand.hpp"
+#include "nn_cagra_shortlist.cuh"
+#include "nn_cagra_build.hpp"
+#include "nn_cagra_distribution.hpp"
+
+#include <atomic>
+#include <type_traits>
+#include <exception>
 
 #include <cuda_runtime.h>
 #include <cuvs/neighbors/cagra.hpp>
@@ -199,6 +207,7 @@ void quantize(const float* original, std::int8_t* packed,
 struct Shard {
   int first;
   cagra::index<float, Id> graph;
+  Device<Id> replica_graph;
   Device<std::int8_t> values;
   cagra::index<std::int8_t, Id> index;
 
@@ -206,10 +215,43 @@ struct Shard {
       const raft::resources& resources, int stride)
       : first(offset), graph(std::move(topology)), values(std::move(packed)),
         index(resources, cuvs::distance::DistanceType::L2Expanded) {
+    bind(resources, stride);
+  }
+
+  // Only the finished int8 vectors and final graph cross devices. The
+  // NN-descent workspace is already gone. The owner stays alive until
+  // every reader has synchronized and joined.
+  Shard(const Shard& owner, int src, int dst, const raft::resources& resources,
+        int stride)
+      : first(owner.first),
+        graph(resources, cuvs::distance::DistanceType::L2Expanded),
+        index(resources, cuvs::distance::DistanceType::L2Expanded) {
+    const auto view = owner.graph.graph();
+    const std::size_t n = view.extent(0);
+    if (!n || view.extent(1) != compact_cagra_degree ||
+        n != std::size_t(owner.index.size()))
+      throw std::runtime_error("Invalid compact CAGRA replica source");
+    values = allocate<std::int8_t>(n * stride);
+    replica_graph = allocate<Id>(n * compact_cagra_degree);
+    const auto stream = raft::resource::get_cuda_stream(resources).value();
+    check(cudaMemcpyPeerAsync(values.get(), dst, owner.values.get(), src,
+      n * stride, stream), "Copy compact CAGRA vectors");
+    check(cudaMemcpyPeerAsync(replica_graph.get(), dst, view.data_handle(),
+      src, n * compact_cagra_degree * sizeof(Id), stream),
+      "Copy compact CAGRA graph");
+    check(cudaStreamSynchronize(stream), "Finish compact CAGRA replica");
+    graph.update_graph(resources, raft::make_device_matrix_view<const Id>(
+      replica_graph.get(), std::int64_t(n), std::int64_t(compact_cagra_degree)));
+    if (graph.graph().data_handle() != replica_graph.get())
+      throw std::runtime_error("cuVS duplicated the replica graph");
+    bind(resources, stride);
+  }
+
+  void bind(const raft::resources& resources, int stride) {
     index.update_graph(resources, graph.graph());
     index.update_dataset(resources,
       raft::make_device_matrix_view<const std::int8_t>(values.get(),
-        static_cast<std::int64_t>(graph.size()), static_cast<std::int64_t>(stride)));
+        std::int64_t(graph.graph().extent(0)), std::int64_t(stride)));
     if (index.dataset().data_handle() != values.get() ||
         index.graph().data_handle() != graph.graph().data_handle()) {
       throw std::runtime_error("cuVS duplicated compact CAGRA data or topology");
@@ -269,26 +311,47 @@ __global__ void shortlist_bounds(const float* queries, const Id* neighbors,
   }
 }
 
+// Reuse the completed bound buffers. Never allocate a device copy of the graph.
+__global__ void expand_owners(const Id* graph, Id rows,
+                               const Id* owners, Id* out) {
+  const auto row = owners[blockIdx.x];
+  out += std::size_t(blockIdx.x) * compact_expand::links;
+  for (unsigned i = threadIdx.x; i < compact_expand::links; i += blockDim.x)
+    out[i] = compact_expand::link(graph, rows, row, i);
+}
+
 class CompactSearch {
  public:
   CompactSearch(const CompactCagraPlan& plan, int columns, int k, int threads,
                 bool ordered_rerank, bool bounded_rerank,
-                CompactCagraProfile profile)
+                CompactCagraProfile profile, bool device_merge)
       : plan_(plan), columns_(columns), k_(k), threads_(threads),
         ordered_rerank_(ordered_rerank), bounded_rerank_(bounded_rerank),
-        profile_(profile),
+        profile_(profile), device_merge_(device_merge),
         raw_(allocate<float>(plan.batch_rows * plan.stride)),
         queries_(allocate<std::int8_t>(plan.batch_rows * plan.stride)),
         ids_(allocate<Id>(plan.batch_rows * plan.candidates)),
         scores_(allocate<float>(plan.batch_rows * plan.candidates)),
-        host_ids_(plan.batch_rows * plan.candidates), host_scores_(host_ids_.size()),
+        // The merged route only sends recovery queries from the host.
+        host_ids_(device_merge ? plan.batch_rows * plan.shortlist /
+          compact_expand::links : plan.batch_rows * plan.candidates),
+        host_scores_(device_merge ? 0 : host_ids_.size()),
         best_(plan.batch_rows * plan.shortlist),
         out_ids_(plan.batch_rows * k), out_scores_(out_ids_.size()) {
     if (ordered_rerank_) {
       ordered_scores_.resize(best_.size());
-      io_order_.reserve(best_.size());
+      // Cached references never use the sorted file-read request array.
+      // Reuse that budget for one extra query batch when it fits.
+      if (!device_merge_) io_order_.reserve(best_.size());
+      else {
+        if (columns <= 2 * plan.shortlist)
+          next_query_.resize(std::size_t(plan.batch_rows) * columns);
+        device_missed_ = allocate<unsigned char>(plan.batch_rows);
+        missed_.resize(plan.batch_rows);
+      }
       query_stage_.resize(std::size_t(plan.batch_rows) * columns);
-      input_windows_.resize(std::size_t(threads) * (compact_read_window_bytes / sizeof(float)));
+      if (!device_merge_) input_windows_.resize(std::size_t(threads) *
+        (compact_read_window_bytes / sizeof(float)));
     }
     if (bounded_rerank_) {
       bound_ids_.resize(best_.size());
@@ -322,20 +385,27 @@ class CompactSearch {
                      cudaMemcpyDeviceToHost), "Receive compact CAGRA shortlist bounds");
   }
 
-  void begin(const FloatRows& source, int first, int count, float scale) {
+  void begin(const FloatRows& source, int first, int count, float scale,
+             const float* cached_query) {
     const float* input;
     if (ordered_rerank_) {
-      if (!source.read_rows(first, count, query_stage_.data())) {
+      auto& stage = next_query_.empty() ? query_stage_ : next_query_;
+      if (cached_query) {
+        std::copy_n(cached_query, std::size_t(count) * columns_,
+                    stage.data());
+      } else if (!source.read_rows(first, count, stage.data())) {
         throw std::runtime_error("Cannot read compact CAGRA query rows");
       }
-      input = query_stage_.data();
+      input = stage.data();
     } else input = source.row(first);
     upload(raw_.get(), input, count, columns_, plan_.stride);
     quantize(raw_.get(), queries_.get(), count * plan_.stride, scale);
-    std::fill_n(best_.begin(), count * plan_.shortlist, missing);
+    if (!device_merge_)
+      std::fill_n(best_.begin(), count * plan_.shortlist, missing);
   }
 
-  void search(const raft::resources& resources, const Shard& shard, int first, int count) {
+  void search(const raft::resources& resources, const Shard& shard, int first, int count,
+              CompactCagraStats* owner) {
     const int candidates = plan_.candidates;
     const int shortlist = plan_.shortlist;
     cagra::search_params params;
@@ -347,11 +417,42 @@ class CompactSearch {
         std::int64_t(count), std::int64_t(plan_.stride)),
       raft::make_device_matrix_view(ids_.get(), std::int64_t(count), std::int64_t(candidates)),
       raft::make_device_matrix_view(scores_.get(), std::int64_t(count), std::int64_t(candidates)));
+    if (device_merge_) {
+      const auto stream = raft::resource::get_cuda_stream(resources).value();
+      const auto merge = [&](auto block) {
+        constexpr int width = decltype(block)::value;
+        compact_merge::merge_rows<width><<<count, width, 0, stream>>>(
+          ids_.get(), scores_.get(), candidates, shortlist, first,
+          shard.first, int(shard.index.size()), shard.first == 0,
+          device_bound_ids_.get(), device_lower_squared_.get(),
+          device_missed_.get());
+      };
+      if (candidates + shortlist <= 128)
+        merge(std::integral_constant<int, 128>{});
+      else if (candidates + shortlist <= 256)
+        merge(std::integral_constant<int, 256>{});
+      else
+        merge(std::integral_constant<int, 512>{});
+      check(cudaGetLastError(), "Merge compact CAGRA shard");
+      return;
+    }
     raft::resource::sync_stream(resources);
     check(cudaMemcpy(host_ids_.data(), ids_.get(), sizeof(Id) * count * candidates,
       cudaMemcpyDeviceToHost), "Receive compact CAGRA candidate IDs");
     check(cudaMemcpy(host_scores_.data(), scores_.get(), sizeof(float) * count * candidates,
       cudaMemcpyDeviceToHost), "Receive compact CAGRA candidate scores");
+
+    if (owner) {
+      const int size = static_cast<int>(shard.index.size());
+      const int end = std::min(first + count, shard.first + size);
+      for (int row = std::max(first, shard.first); row < end; ++row) {
+        const auto at = std::size_t(row - first) * candidates;
+        ++owner->owners_checked;
+        if (compact_expand::missed(row - shard.first, size, host_ids_.data() + at,
+                                   host_scores_.data() + at, candidates))
+          missing_owners_.push_back(row);
+      }
+    }
 
     #pragma omp parallel num_threads(threads_)
     {
@@ -376,11 +477,51 @@ class CompactSearch {
     }
   }
 
+  // Once the last shard is merged, the score array can hold bounds.
+  // No query or candidate buffer is shared with the CPU reranker.
+  void finish_search(const raft::resources& resources, int count, float scale) {
+    if (!device_merge_) return;
+    const auto stream = raft::resource::get_cuda_stream(resources).value();
+    const int slots = count * plan_.shortlist;
+    shortlist_bounds<<<(slots + 255) / 256, 256, 0, stream>>>(raw_.get(),
+      device_bound_ids_.get(), shard_views_.get(), plan_.shards,
+      device_lower_squared_.get(), slots, plan_.shortlist, columns_,
+      plan_.stride, scale);
+    check(cudaGetLastError(), "Bound merged compact CAGRA candidates");
+  }
+
+  bool receive(const raft::resources& resources, int first, int count,
+               int references, CompactCagraStats& result) {
+    if (!device_merge_) return false;
+    raft::resource::sync_stream(resources);
+    const int slots = count * plan_.shortlist;
+    check(cudaMemcpy(bound_ids_.data(), device_bound_ids_.get(),
+      slots * sizeof(Id), cudaMemcpyDeviceToHost), "Receive merged IDs");
+    check(cudaMemcpy(lower_squared_.data(), device_lower_squared_.get(),
+      slots * sizeof(float), cudaMemcpyDeviceToHost), "Receive bounds");
+    const int owners = std::max(0, std::min(count, references - first));
+    if (owners) {
+      check(cudaMemcpy(missed_.data(), device_missed_.get(), owners,
+        cudaMemcpyDeviceToHost), "Receive compact CAGRA owner flags");
+      for (int i = 0; i < owners; ++i)
+        if (missed_[i]) missing_owners_.push_back(first + i);
+    }
+    result.owners_checked += owners;
+    result.merged_rows += count;
+    result.shortlist_download_bytes += 8ULL * slots + owners;
+    if (!next_query_.empty()) query_stage_.swap(next_query_);
+    for (int i = 0; i < slots; ++i) best_[i].second = bound_ids_[i];
+    // Owner expansion reuses device staging. Finish it before requeueing.
+    return !next_query_.empty() && missing_owners_.empty();
+  }
+
   CompactReadStats rerank(const FloatRows& source, int first, int count,
                           const CompactCagraSink& sink, float scale,
                           const std::vector<std::uint16_t>& residuals, std::uint64_t& skipped,
                           std::uint32_t reference_first,
-                          const float* cached_reference) {
+                          const float* cached_reference,
+                          const std::vector<std::unique_ptr<Shard>>& shards,
+                          CompactCagraStats& stats) {
     int invalid = 0;
     const int shortlist = plan_.shortlist;
     CompactReadStats io{0, 0, true};
@@ -389,7 +530,7 @@ class CompactSearch {
         return source.read_rows(start, length, buffer);
       };
       if (bounded_rerank_) {
-        bound_shortlist(count, scale);
+        if (!device_merge_) bound_shortlist(count, scale);
         io = compact_bounded_scores(read, query_stage_.data(), count, columns_, k_,
           shortlist, threads_, scale, best_, lower_squared_, residuals, read_slot_, io_order_,
           ordered_scores_, input_windows_, skipped, reference_first,
@@ -443,6 +584,75 @@ class CompactSearch {
       }
     }
     if (invalid) throw std::runtime_error("Invalid float32 rerank output from compact CAGRA");
+    if (!missing_owners_.empty()) {
+      const auto start = Clock::now();
+      const int refs = static_cast<int>(residuals.size());
+      std::size_t lane = 0;
+      constexpr auto links = compact_expand::links;
+      const auto capacity = bound_ids_.size() / links;
+      if (!capacity) throw std::runtime_error("No CAGRA expansion workspace");
+      // The search visits shards and rows in order. Pack owner queries
+      // per shard, reusing the ID buffers after the exact rerank.
+      for (std::size_t pos = 0; pos < missing_owners_.size();) {
+        const int row = missing_owners_[pos];
+        while (lane + 1 < shards.size() && shards[lane + 1]->first <= row)
+          ++lane;
+        const auto& shard = *shards.at(lane);
+        const auto graph = shard.graph.graph();
+        const int n = static_cast<int>(shard.index.size());
+        if (n <= 0 || row < shard.first || row - shard.first >= n ||
+            !graph.data_handle() || graph.extent(0) != n ||
+            graph.extent(1) != compact_expand::degree)
+          throw std::runtime_error("Invalid CAGRA owner graph");
+        int take = 0;
+        while (pos + take < missing_owners_.size() &&
+               std::size_t(take) < capacity) {
+          const int q = missing_owners_[pos + take];
+          if (q < first || q - first >= count || q >= refs ||
+              (pos + take && q <= missing_owners_[pos + take - 1]))
+            throw std::runtime_error("Invalid compact CAGRA owner order");
+          if (q - shard.first >= n) break;
+          host_ids_[take++] = q - shard.first;
+        }
+        check(cudaMemcpy(ids_.get(), host_ids_.data(), take * sizeof(Id),
+          cudaMemcpyHostToDevice), "Send CAGRA owner IDs");
+        expand_owners<<<take, 128>>>(graph.data_handle(), n, ids_.get(),
+                                     device_bound_ids_.get());
+        check(cudaGetLastError(), "Gather CAGRA owner links");
+        check(cudaMemcpy(bound_ids_.data(), device_bound_ids_.get(),
+          std::size_t(take) * links * sizeof(Id), cudaMemcpyDeviceToHost),
+          "Receive CAGRA owner links");
+        std::exception_ptr failure;
+        int changed = 0;
+        const int workers = std::min(threads_, take);
+        #pragma omp parallel num_threads(workers) if(workers > 1) \
+          reduction(+:changed)
+        {
+          compact_expand::Pool pool;
+          #pragma omp for schedule(static)
+          for (int j = 0; j < take; ++j) {
+            const int q = missing_owners_[pos + j];
+            const auto at = std::size_t(q - first);
+            try {
+              changed += pool.merge(shard.first, n, refs, q,
+                bound_ids_.data() + std::size_t(j) * links,
+                best_.data() + at * shortlist, shortlist, cached_reference,
+                query_stage_.data() + at * columns_, columns_, k_,
+                out_ids_.data() + at * k_, out_scores_.data() + at * k_);
+            } catch (...) {
+              #pragma omp critical(faissr_owner_error)
+              { if (!failure) failure = std::current_exception(); }
+            }
+          }
+        }
+        if (failure) std::rethrow_exception(failure);
+        stats.owners_changed += changed;
+        stats.owners_expanded += take;
+        pos += take;
+      }
+      missing_owners_.clear();
+      stats.expansion_seconds += elapsed(start);
+    }
     sink(first, count, out_ids_.data(), out_scores_.data());
     return io;
   }
@@ -452,6 +662,10 @@ class CompactSearch {
   int columns_, k_, threads_;
   bool ordered_rerank_, bounded_rerank_;
   CompactCagraProfile profile_;
+  bool device_merge_;
+  std::vector<float> next_query_;
+  std::vector<unsigned char> missed_;
+  Device<unsigned char> device_missed_;
   Device<float> raw_;
   Device<std::int8_t> queries_;
   Device<Id> ids_;
@@ -465,6 +679,7 @@ class CompactSearch {
   std::vector<double> ordered_scores_;
   std::vector<float> query_stage_, input_windows_;
   std::vector<Id> bound_ids_;
+  std::vector<int> missing_owners_;
   std::vector<float> lower_squared_;
   std::vector<std::uint8_t> read_slot_;
   Device<Id> device_bound_ids_;
@@ -594,9 +809,7 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
   const auto cache_items = std::size_t(reference_rows) * columns;
   const auto cache_bytes = cache_items * sizeof(float);
   if (bounded_rerank && wave.cache_reference &&
-      cache_bytes <= 0.7 * host_limit &&
-      cache_bytes + plan.host_input_and_batch_bytes + 256 * compact_mib <=
-        host_limit) {
+      compact_cache_fits(plan, cache_bytes, host_limit, wave.reserved_view)) {
     const auto started = Clock::now();
     reference_cache.resize(cache_items);
     for (int done = 0; done < reference_rows;) {
@@ -611,34 +824,133 @@ CompactCagraStats compact_cagra_file_self(const std::string& path, std::uint64_t
     stats.cached_reference_bytes = cache_bytes;
     stats.cache_stage_seconds = elapsed(started);
   }
-  CompactSearch worker(plan, columns, k, threads, ordered_rerank, bounded_rerank, profile);
-  worker.bind_shards(shards);
+  // This requires a complete, originally ordered reference view and a
+  // bounded resident cache. Other searches keep their existing behavior.
+  const int copies = wave.devices ? int(wave.devices->size()) : 1;
+  if (copies < 1 || (copies > 1 && (copies > threads || !wave.reserved_view ||
+      reference_cache.empty() || query_windows.empty())))
+    throw std::runtime_error("Invalid CAGRA replica team or cache");
+  const bool expand = wave.source_row_ids && wave.first == 0 &&
+    single_reference && bounded_rerank && !reference_cache.empty() &&
+    k <= 64 && columns <= 4096 && plan.shortlist <= 256 &&
+    std::size_t(plan.batch_rows) * plan.shortlist >= compact_expand::links &&
+    compact_cache_fits(plan, cache_bytes + compact_expand::workspace_bytes(
+      plan.batch_rows, plan.shortlist, 1 + (threads - 1) / copies),
+      host_limit, wave.reserved_view);
   source.advise(ordered_rerank ? MADV_DONTNEED : MADV_RANDOM);
   if (ordered_rerank && !wave.source_row_ids) source.avoid_readahead();
-  const auto search_window = [&](int begin, int end) {
-    for (int first = begin; first < end;) {
-      interrupt();
-      const int count = std::min(plan.batch_rows, end - first);
-      const auto search = Clock::now();
-      worker.begin(source, first, count, scale);
-      for (const auto& shard : shards) worker.search(resources, *shard, first, count);
-      stats.search_seconds += elapsed(search);
-      const auto rerank = Clock::now();
-      const auto io = worker.rerank(source, first, count, sink, scale, residuals,
-        stats.rerank_skipped_candidates, reference_first,
-        reference_cache.empty() ? nullptr : reference_cache.data());
-      stats.rerank_read_calls += io.calls;
-      stats.rerank_requested_bytes += io.bytes;
-      stats.rerank_seconds += elapsed(rerank);
-      first += count;
+  stats.query_rows_by_device.resize(copies);
+  std::atomic<bool> cancelled{false};
+  const auto run = [&](int rank, int team, const raft::resources& handle,
+                       const auto& indexes, CompactCagraStats& result) {
+    CompactSearch worker(plan, columns, k, team, ordered_rerank,
+                         bounded_rerank, profile, expand);
+    worker.bind_shards(indexes);
+    const auto search_window = [&](int begin, int end) {
+      if (copies > 1) {
+        const int parts = std::min(copies, end - begin);
+        if (rank >= parts) return;
+        const auto range = cagra_query_range(end - begin, plan.batch_rows,
+                                             parts, rank);
+        begin += range.first;
+        end = begin + range.rows;
+      }
+      const auto submit = [&](int first, int count) {
+        const int local = first - reference_first;
+        const float* cached = !reference_cache.empty() && local >= 0 &&
+          local <= reference_rows - count ?
+          reference_cache.data() + std::size_t(local) * columns : nullptr;
+        worker.begin(source, first, count, scale, cached);
+        for (const auto& shard : indexes)
+          worker.search(handle, *shard, first, count, expand ? &result : nullptr);
+        worker.finish_search(handle, count, scale);
+      };
+      bool queued = false;
+      for (int first = begin; first < end;) {
+        interrupt();
+        if (cancelled.load()) return;
+        const int count = std::min(plan.batch_rows, end - first);
+        const auto search = Clock::now();
+        if (!queued) submit(first, count);
+        const int next = first + count;
+        queued = worker.receive(handle, first, count, reference_rows, result)
+          && next < end;
+        if (queued) {
+          submit(next, std::min(plan.batch_rows, end - next));
+          ++result.overlapped_batches;
+        }
+        result.search_seconds += elapsed(search);
+        const auto rerank = Clock::now();
+        const auto io = worker.rerank(source, first, count, sink, scale, residuals,
+          result.rerank_skipped_candidates, reference_first,
+          reference_cache.empty() ? nullptr : reference_cache.data(), indexes,
+          result);
+        result.rerank_read_calls += io.calls;
+        result.rerank_requested_bytes += io.bytes;
+        result.rerank_seconds += elapsed(rerank);
+        stats.query_rows_by_device[rank] += count;
+        first += count;
+      }
+    };
+    if (query_windows.empty()) {
+      search_window(first_query, rows);
+    } else {
+      for (const auto& window : query_windows)
+        search_window(window.first, window.first + window.rows);
     }
   };
-  if (query_windows.empty()) {
-    search_window(first_query, rows);
-  } else {
-    for (const auto& window : query_windows)
-      search_window(window.first, window.first + window.rows);
+  if (copies == 1) {
+    run(0, threads, resources, shards, stats);
+    return stats;
   }
+  const auto& devices = *wave.devices;
+  int owner = -1;
+  check(cudaGetDevice(&owner), "Identify CAGRA builder");
+  if (owner != devices.front())
+    throw std::runtime_error("Unexpected CAGRA builder");
+  build_cagra_shards(copies, threads, [&](int rank, int team) {
+    CompactCagraStats part{};
+    try {
+      const int device = devices.at(rank);
+      check(cudaSetDevice(device), "Bind compact CAGRA search device");
+      raft::resources handle;
+      if (rank == 0) {
+        run(rank, team, handle, shards, part);
+      } else {
+        const auto start = Clock::now();
+        std::vector<std::unique_ptr<Shard>> local;
+        local.reserve(shards.size());
+        for (const auto& shard : shards) {
+          interrupt();
+          if (cancelled.load()) return part;
+          local.push_back(std::make_unique<Shard>(*shard, owner, device,
+                                                  handle, plan.stride));
+        }
+        part.replication_seconds = elapsed(start);
+        run(rank, team, handle, local, part);
+      }
+      check(cudaDeviceSynchronize(), "Finish CAGRA query partition");
+    } catch (...) {
+      cancelled.store(true);
+      throw;
+    }
+    return part;
+  }, [&](int, auto& task, bool) {
+    const auto part = task.get();
+    stats.replication_seconds += part.replication_seconds;
+    stats.search_seconds += part.search_seconds;
+    stats.rerank_seconds += part.rerank_seconds;
+    stats.rerank_read_calls += part.rerank_read_calls;
+    stats.rerank_requested_bytes += part.rerank_requested_bytes;
+    stats.rerank_skipped_candidates += part.rerank_skipped_candidates;
+    stats.merged_rows += part.merged_rows;
+    stats.overlapped_batches += part.overlapped_batches;
+    stats.shortlist_download_bytes += part.shortlist_download_bytes;
+    stats.owners_checked += part.owners_checked;
+    stats.owners_expanded += part.owners_expanded;
+    stats.owners_changed += part.owners_changed;
+    stats.expansion_seconds += part.expansion_seconds;
+  });
   return stats;
 }
 

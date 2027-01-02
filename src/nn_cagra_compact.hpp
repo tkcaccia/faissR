@@ -209,6 +209,20 @@ inline CompactCagraPlan compact_cagra_plan(int rows, int columns, int k,
     build_cap, std::move(sizes), layout.progressive ? layout_budget : 0};
 }
 
+// The rerank cache is allocated after construction releases its staging.
+// Routed groups reserve their ID view and callback buffers outside this
+// limit. Keep the existing 70% rule for unrestricted reference waves.
+inline bool compact_cache_fits(const CompactCagraPlan& plan, double cache,
+    double host, bool routed) {
+  const double buffers = plan.host_input_and_batch_bytes;
+  const double build = plan.planned_peak_host_build_bytes;
+  if (!std::isfinite(host) || !std::isfinite(cache) || !std::isfinite(buffers) ||
+      !std::isfinite(build) || cache <= 0 || buffers < 0 || build < 0 ||
+      build > host || cache + buffers + 256 * compact_mib > host)
+    return false;
+  return cache <= 0.7 * host || (routed && cache + buffers <= .85 * host);
+}
+
 struct CompactReferenceLayout {
   std::vector<int> shard_sizes;
   CompactCagraPlan largest_shard;
@@ -262,6 +276,18 @@ struct CompactCagraStats {
   std::uint64_t rerank_skipped_candidates;
   std::uint64_t cached_reference_bytes = 0;
   double cache_stage_seconds = 0;
+  std::uint64_t owners_checked = 0, owners_expanded = 0, owners_changed = 0;
+  double expansion_seconds = 0;
+  double replication_seconds = 0;
+  std::uint64_t merged_rows = 0, overlapped_batches = 0;
+  std::uint64_t shortlist_download_bytes = 0;
+  std::vector<int> query_rows_by_device{};
+  const char* candidate_order() const {
+    return cached_reference_bytes ? "cached_reference" : "in_place_radix";
+  }
+  const char* shortlist_merge() const {
+    return merged_rows ? "cuda_bitonic" : "host_pair";
+  }
 };
 
 using CompactCagraSink = std::function<void(int, int, const std::uint32_t*, const float*)>;
@@ -273,6 +299,8 @@ struct CompactReferenceWave {
   bool cache_reference = false;
   const int* source_row_ids = nullptr;
   int physical_rows = 0;
+  bool reserved_view = false;
+  const std::vector<int>* devices = nullptr;
 };
 
 

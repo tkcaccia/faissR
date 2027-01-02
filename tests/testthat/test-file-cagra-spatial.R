@@ -81,3 +81,54 @@ test_that("virtual CUDA partitions match physically packed reference rows", {
     expect_equal(streamed$details$cached_reference_bytes, 512 * 12 * 4)
     expect_equal(streamed$graph, regular$graph, tolerance = 1e-7)
 })
+
+test_that("compact CAGRA reports each strategy across all reference groups", {
+    plain <- list(candidate_order = "in_place_radix",
+        shortlist_merge = "host_pair")
+    cached <- list(candidate_order = "cached_reference",
+        shortlist_merge = "host_pair")
+    gpu <- list(candidate_order = "cached_reference",
+        shortlist_merge = "cuda_bitonic")
+    expect_identical(compact_group_methods(list(plain, plain)), plain)
+    expect_identical(compact_group_methods(list(cached)), cached)
+    expect_identical(compact_group_methods(list(plain, cached)),
+        list(candidate_order = "mixed", shortlist_merge = "host_pair"))
+    expect_identical(compact_group_methods(list(gpu, cached)),
+        list(candidate_order = "cached_reference", shortlist_merge = "mixed"))
+})
+
+test_that("raw CUDA reference groups validate cached and streaming orders", {
+    skip_if_not(file_cagra_compact_supported_cpp())
+    skip_if_not(faissR::cuda_available())
+    path <- tempfile(fileext = ".f32")
+    on.exit(unlink(path), add = TRUE)
+    set.seed(42)
+    x <- matrix(runif(1024L * 12L), 1024L)
+    writeBin(as.numeric(t(x)), path, size = 4L, endian = "little")
+    source <- list(path = path, format = "f32", nrow = 1024L, ncol = 12L)
+    plan <- list(group_layout = list(build_shard_rows_cap = 512L,
+        budget_bytes = 0), device_budget_bytes = 1024^3)
+    scale <- file_cagra_compact_scale_cpp(source)
+    fit <- function(first, cached) {
+        before <- options(faissR.cuvs_cagra_compact_reference_cache = cached,
+            faissR.cuvs_cagra_compact_row_view = NULL)
+        on.exit(options(before))
+        blocks <- list()
+        emit <- function(row, start, count, group, values) {
+            blocks[[as.character(row)]] <<- values
+        }
+        details <- compact_raw_group(source, 30L, 64L, 2L, 1024^3, plan,
+            scale, first, 512L, 1L, emit)
+        expect_equal(details$cached_reference_bytes,
+            if (cached) 512 * 12 * 4 else 0)
+        expect_identical(details$candidate_order,
+            if (cached) "cached_reference" else "in_place_radix")
+        expect_length(blocks, 16L)
+        blocks
+    }
+    for (first in c(1L, 513L)) {
+        streamed <- fit(first, FALSE)
+        cached <- fit(first, TRUE)
+        expect_equal(cached, streamed, tolerance = 1e-7)
+    }
+})

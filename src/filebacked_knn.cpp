@@ -25,7 +25,8 @@
 #include "faissr_metal_common.h"
 
 #ifdef FAISSR_HAS_CUVS_COMPACT
-#include "nn_cagra_compact.hpp"
+#include <cuda_runtime_api.h>
+#include "nn_cagra_spatial_worker.hpp"
 #endif
 
 #ifdef FAISSR_HAS_CUVS
@@ -935,7 +936,11 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
   if (single_reference) {
     result["reference_first"] = reference_first;
     result["reference_rows"] = reference_rows;
-    result["candidate_order"] = "in_place_radix";
+    result["candidate_order"] = fit.candidate_order();
+    result["shortlist_merge"] = fit.shortlist_merge();
+    result["gpu_merged_rows"] = double(fit.merged_rows);
+    result["overlapped_batches"] = double(fit.overlapped_batches);
+    result["shortlist_download_bytes"] = double(fit.shortlist_download_bytes);
     result["search_candidates"] = fit.plan.candidates;
     result["rerank_shortlist"] = fit.plan.shortlist;
     result["search_width"] = profile.search_width;
@@ -947,6 +952,12 @@ Rcpp::List file_cagra_compact_self_cpp(SEXP source_spec, int k, int batch,
     result["cached_reference_bytes"] =
       static_cast<double>(fit.cached_reference_bytes);
     result["cache_stage_seconds"] = fit.cache_stage_seconds;
+    if (fit.owners_checked) {
+      result["owners_checked"] = static_cast<double>(fit.owners_checked);
+      result["owners_expanded"] = static_cast<double>(fit.owners_expanded);
+      result["owners_changed"] = static_cast<double>(fit.owners_changed);
+      result["expansion_seconds"] = fit.expansion_seconds;
+    }
     result["file_row_view"] = row_view.size() > 0;
     result["rerank_skipped_candidates"] = static_cast<double>(fit.rerank_skipped_candidates);
     if (layout.progressive) {
@@ -2488,11 +2499,20 @@ extern "C" SEXP faissR_knn_rows_read_v1(SEXP arguments) {
 
 namespace {
 #include "nn_cagra_spatial_io.hpp"
+#ifdef FAISSR_HAS_CUVS_COMPACT
+#include "nn_cagra_spatial_multi.hpp"
+#endif
 }
 
 // [[Rcpp::export]]
 SEXP file_cagra_spatial_io_cpp(Rcpp::List args) {
   const std::string action = args["action"];
+#ifdef FAISSR_HAS_CUVS_COMPACT
+  if (action == "multi_limits")
+    return spatial_limits(Rcpp::as<std::vector<int>>(args["devices"]));
+  if (action == "multi_plan" || action == "multi_fit")
+    return spatial_multi(args, action == "multi_fit");
+#endif
   if (action == "space") {
     const auto path = Rcpp::as<std::string>(args["path"]);
     return Rcpp::wrap(static_cast<double>(std::filesystem::space(path).available));
@@ -2522,7 +2542,8 @@ SEXP file_cagra_spatial_io_cpp(Rcpp::List args) {
   if (action == "merge") {
     cagra_spatial_merge(args["paths"], Rcpp::as<std::string>(args["indices"]),
       Rcpp::as<std::string>(args["distances"]), Rcpp::as<int>(args["rows"]),
-      Rcpp::as<int>(args["k"]));
+      Rcpp::as<int>(args["k"]), args.containsElementNamed("workers") ?
+        Rcpp::as<int>(args["workers"]) : 1);
     return R_NilValue;
   }
   Rcpp::stop("Invalid internal spatial CAGRA I/O operation.");

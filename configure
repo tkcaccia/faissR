@@ -683,7 +683,7 @@ if [ "${FAISSR_USE_CUVS_COMPACT:-0}" = "1" ]; then
 COMPACT_CUVS_HOST_OPT = \$(foreach opt,\$(filter -O%,\$(CXXFLAGS)),\
 -Xcompiler \$(opt))
 
-nn_cuvs_compact.o: nn_cuvs_compact.cpp nn_cagra_compact.hpp nn_cagra_rerank.hpp nn_cagra_owner_cuda.hpp nn_cagra_owner_check.cuh nn_cagra_union.hpp nn_cagra_merged.cuh nn_cagra_merged.hpp
+nn_cuvs_compact.o: nn_cuvs_compact.cpp nn_cagra_build.hpp nn_cagra_distribution.hpp nn_cagra_capacity.hpp nn_cagra_merge.hpp nn_cagra_compact.hpp nn_cagra_expand.hpp nn_cagra_shortlist.cuh nn_cagra_rerank.hpp nn_cagra_owner_cuda.hpp nn_cagra_owner_check.cuh nn_cagra_union.hpp nn_cagra_merged.cuh nn_cagra_merged.hpp
 	\$(NVCC) \$(COMPACT_CUVS_HOST_OPT) \$(CUDA_NVCCFLAGS) \\
 	  -Xcompiler -fopenmp -DRAFT_SYSTEM_LITTLE_ENDIAN=1 $cuvs_cppflags \\
 	  -c \$< -o \$@
@@ -708,6 +708,13 @@ fi
     "$faiss_openmp_flags $libs $faiss_numerical_libs \$(LAPACK_LIBS) \$(BLAS_LIBS) \$(FLIBS)"
   echo 'all: $(SHLIB)'
   echo "filebacked_knn.o: duplicate_knn_impl.hpp"
+  echo "filebacked_knn.o: nn_cagra_compact.hpp nn_cagra_spatial_io.hpp"
+  echo "filebacked_knn.o: nn_cagra_spatial_schedule.hpp nn_cagra_spatial_multi.hpp"
+  echo "filebacked_knn.o: nn_cagra_spatial_worker.hpp nn_cagra_capacity.hpp nn_cagra_expand.hpp"
+  echo "nn_auto_select.o: nn_cagra_capacity.hpp"
+  echo "nn_auto_select.o: faissr_metal_common.h nn_hpc_tuning_tables.hpp"
+  echo "filebacked_knn.o: nn_cagra_build.hpp nn_cagra_rerank.hpp"
+  echo "filebacked_knn.o: faissr_file_matrix.hpp faissr_metal_common.h"
   if [ "$cuda_objects" != "nn_cuda_stub.o" ]; then
     echo "NVCC = $nvcc"
     printf "%s" "$cuda_rule"

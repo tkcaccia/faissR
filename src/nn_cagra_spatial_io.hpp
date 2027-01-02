@@ -226,11 +226,16 @@ class SpatialResult {
     return last_ = record_[0];
   }
 
-  void gather(std::vector<RoutedNeighbor>& candidates) {
+  void gather(std::vector<RoutedNeighbor>& candidates, std::uint32_t n) {
     for (std::size_t at = 1; at < record_.size(); at += 2) {
+      const auto id = record_[at];
+      if (!id || id > n || id == last_)
+        Rcpp::stop("Invalid routed KNN result.");
       float distance;
       std::memcpy(&distance, record_.data() + at + 1, sizeof(distance));
-      candidates.emplace_back(distance, record_[at]);
+      if (!std::isfinite(distance) || distance < 0)
+        Rcpp::stop("Invalid routed KNN distance.");
+      candidates.emplace_back(distance, id);
     }
   }
 
@@ -241,8 +246,9 @@ class SpatialResult {
 };
 
 void cagra_spatial_merge(Rcpp::CharacterVector paths,
-    const std::string& indices, const std::string& distances, int n, int k) {
-  if (n < 2 || k < 1 || k > 1023 || k >= n || paths.size() < 1 ||
+    const std::string& indices, const std::string& distances, int n, int k,
+    int workers) {
+  if (n < 2 || k < 1 || k > 1023 || k >= n || paths.size() < 1 || workers < 1 ||
       paths.size() > 256 || indices == distances ||
       std::filesystem::exists(indices) || std::filesystem::exists(distances)) {
     Rcpp::stop("Invalid spatial CAGRA output.");
@@ -257,34 +263,63 @@ void cagra_spatial_merge(Rcpp::CharacterVector paths,
     const auto row = streams.back().advance();
     if (row) heads.emplace(row, slot);
   }
+  // As in resident assembly, workers own disjoint output rows. Keep I/O
+  // ordered and use at most 8 MiB of candidates and 4 MiB of results
+  // from the routing reserve, independent of rows and replica count.
+  const auto width = std::size_t(k) * streams.size();
+  const auto slots = (8u << 20) / sizeof(RoutedNeighbor);
+  const int block = std::min({n, 4096, (4 << 20) / (8 * k)});
   std::vector<RoutedNeighbor> candidates;
-  std::vector<std::uint32_t> kept(k);
-  std::vector<float> scores(k);
-  for (std::uint32_t row = 1; row <= static_cast<unsigned>(n); ++row) {
+  candidates.reserve(std::min(slots, width * block));
+  std::vector<std::size_t> offsets(block + 1);
+  std::vector<std::uint32_t> kept(block * k);
+  std::vector<float> scores(block * k);
+  for (std::uint32_t row = 1; row <= static_cast<unsigned>(n);) {
     candidates.clear();
-    while (!heads.empty() && heads.top().first == row) {
-      const auto slot = heads.top().second;
-      heads.pop();
-      auto& stream = streams[slot];
-      stream.gather(candidates);
-      const auto next = stream.advance();
-      if (next) heads.emplace(next, slot);
+    int rows = 0;
+    while (rows < block && row <= static_cast<unsigned>(n) &&
+           candidates.size() + width <= slots) {
+      while (!heads.empty() && heads.top().first == row) {
+        const auto slot = heads.top().second;
+        heads.pop();
+        auto& stream = streams[slot];
+        stream.gather(candidates, n);
+        const auto next = stream.advance();
+        if (next) heads.emplace(next, slot);
+      }
+      offsets[++rows] = candidates.size();
+      ++row;
     }
-    std::sort(candidates.begin(), candidates.end());
-    auto end = kept.begin();
-    for (const auto& candidate : candidates) {
-      if (candidate.second < 1 || candidate.second > static_cast<unsigned>(n) ||
-          candidate.second == row || !std::isfinite(candidate.first) ||
-          candidate.first < 0) Rcpp::stop("Invalid routed KNN result.");
-      if (std::find(kept.begin(), end, candidate.second) != end) continue;
-      scores[end - kept.begin()] = candidate.first;
-      *end++ = candidate.second;
-      if (end == kept.end()) break;
+    int missing = 0;
+#ifdef _OPENMP
+    const int team = std::min(workers, std::max(1, rows / 128));
+#pragma omp parallel for num_threads(team) if(team > 1) reduction(|:missing)
+#endif
+    for (int i = 0; i < rows; ++i) {
+      auto first = candidates.begin() + offsets[i];
+      auto last = candidates.begin() + offsets[i + 1];
+      if (last - first < k) { missing = 1; continue; }
+      // Order the tail only if duplicate IDs consume winning slots.
+      auto split = first + k;
+      if (split != last) std::nth_element(first, split, last);
+      std::sort(first, split);
+      auto start = kept.begin() + i * k;
+      auto end = start;
+      for (auto at = first; at != last; ++at) {
+        if (at == split) std::sort(split, last);
+        if (std::find(start, end, at->second) != end) continue;
+        scores[end - kept.begin()] = at->first;
+        *end++ = at->second;
+        if (end == start + k) break;
+      }
+      if (end != start + k) missing = 1;
     }
-    if (end != kept.end()) Rcpp::stop("Incomplete routed KNN graph.");
-    ids.write(reinterpret_cast<const char*>(kept.data()), k * sizeof(kept[0]));
-    values.write(reinterpret_cast<const char*>(scores.data()), k * sizeof(scores[0]));
-    if ((row & 65535) == 0) Rcpp::checkUserInterrupt();
+    if (missing) Rcpp::stop("Incomplete routed KNN graph.");
+    const auto bytes = std::size_t(rows) * k * sizeof(float);
+    ids.write(reinterpret_cast<const char*>(kept.data()), bytes);
+    values.write(reinterpret_cast<const char*>(scores.data()), bytes);
+    if (!ids || !values) Rcpp::stop("Cannot write routed KNN graph.");
+    Rcpp::checkUserInterrupt();
   }
   ids.close();
   values.close();

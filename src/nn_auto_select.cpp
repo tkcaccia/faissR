@@ -1741,6 +1741,19 @@ extern "C" SEXP faissR_knn_select_v1(SEXP specification) {
   const bool multi_cagra = profile.size() > 0 &&
     as<double>(profile["device_count"]) > 1;
   if (multi_cagra && !profile_fits) {
+#ifdef FAISSR_HAS_CUVS_COMPACT
+    if (file && self && n == nq && n >= 1000000 &&
+        p >= 64 && p <= 128 && k <= 64 &&
+        finite1(as<double>(profile["free_device_bytes"])) &&
+        as<std::string>(profile["profile_source"]) != "explicit_profile" &&
+        request.containsElementNamed("allow_cuda_spatial") &&
+        as<bool>(request["allow_cuda_spatial"])) {
+      return List::create(_["provider"] = "faissR", _["backend"] = backend,
+        _["method"] = "cagra_spatial", _["shape"] = shape,
+        _["reason"] = "cuda_multi_spatial_for_capacity",
+        _["target_recall"] = recall, _["full_index_rejection"] = profile);
+    }
+#endif
     stop("Reference-sharded CUDA CAGRA exceeds the available RAM or VRAM "
          "(requires %.2f GiB of host workspace and %.2f GiB per device).",
          as<double>(profile["host_workspace_required_bytes"]) / cagra_gib,
