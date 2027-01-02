@@ -2841,6 +2841,14 @@ test_that("cuvs availability helper returns a logical scalar", {
 })
 
 
+test_that("Windows reports logical CPUs without a hardware inventory", {
+  skip_if_not(identical(.Platform$OS.type, "windows"))
+  cpu <- faissR:::gpuinfo_cpu()
+  expect_identical(cpu$logical_cores, parallel::detectCores(logical = TRUE))
+  expect_length(faissR:::gpuinfo_cpu_model(cpu), 1L)
+  expect_identical(backend_info()$device[[1L]], faissR:::cpu_summary(cpu))
+})
+
 test_that("device summaries use the first CUDA device visible to this process", {
   cpu <- list(model = "Example CPU", logical_cores = 16L)
   expect_equal(faissR:::gpuinfo_cpu_model(cpu), "Example CPU")

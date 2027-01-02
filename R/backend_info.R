@@ -234,6 +234,18 @@ backend_flag <- function(fn) {
 }
 
 gpuinfo_cpu <- function() {
+    if (.Platform$OS.type == "windows") {
+        # Avoid launching PowerShell for the two CPU fields we use.
+        key <- "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"
+        model <- tryCatch(
+            utils::readRegistry(key, hive = "HLM")$ProcessorNameString,
+            error = function(e) NULL
+        )
+        return(list(
+            model = trimws(model),
+            logical_cores = parallel::detectCores(logical = TRUE)
+        ))
+    }
     tryCatch(gpuinfo::cpu_info(), error = function(e) NULL)
 }
 
