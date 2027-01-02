@@ -136,8 +136,9 @@ compiles and loads an OpenMP test before it builds FAISS. No runtime
 is included or downloaded. Use Xcode tools compatible with the
 [OpenMP runtime in R](https://mac.r-project.org/openmp/).
 
-To use a different OpenMP installation or an installed static FAISS
-library, specify the prefixes explicitly.
+The installer checks a dynamically scheduled loop. If the runtime supplied
+with R fails, it checks other installed runtimes. To require a particular
+OpenMP installation or static FAISS library, specify the prefixes explicitly.
 
 ```{bash, eval=FALSE}
 FAISS_HOME=/path/to/faiss \

@@ -45,3 +45,34 @@ test_that("OpenMP failure includes its diagnostics in installation output", {
     expect_identical(attr(output, "status"), 1L)
     expect_match(paste(output, collapse = "\n"), "fixture: OpenMP unavailable", fixed = TRUE)
 })
+
+test_that("a macOS OpenMP runtime must load dynamically scheduled loops", {
+    helper <- test_path("../../src/build-faiss.sh")
+    if (!file.exists(helper)) skip("Source-only configure test.")
+    skip_if_not(nzchar(Sys.which("sh")))
+    helper <- normalizePath(helper)
+    root <- tempfile("openmp-runtime-")
+    dir.create(root)
+    old <- setwd(root)
+    on.exit(setwd(old), add = TRUE)
+    for (dir in c("R/lib", "toolchain/include", "toolchain/lib")) {
+        dir.create(dir, recursive = TRUE)
+    }
+    invisible(file.create("R/lib/libomp.dylib", "toolchain/lib/libomp.dylib",
+        "toolchain/include/omp.h"))
+    writeLines(c("#!/bin/sh", "set -eu", 'case "$*" in',
+        '  "CMD SHLIB conftest.cpp") grep -q "schedule(dynamic" conftest.cpp ;;',
+        '  *) grep -q "toolchain/lib/libomp.dylib" Makevars ;;',
+        "esac"), "R-probe")
+    Sys.chmod("R-probe", "0755")
+    writeLines(c("#!/bin/sh", "set -eu", paste(".", shQuote(helper)),
+        'R_HOME="$PWD/R"', 'faiss_r_bin="$PWD/R-probe"', "faiss_windows=0",
+        'macos_recipe_prefix="$PWD/toolchain"', 'libomp_home=""',
+        "faissr_macos_openmp",
+        'echo "selected=$libomp_libs"', 'libomp_home="$PWD/absent"',
+        'if faissr_macos_openmp; then exit 7; fi'), "probe.sh")
+    out <- system2("sh", "probe.sh", stdout = TRUE, stderr = TRUE)
+    expect_null(attr(out, "status"))
+    expect_true(any(grepl("^selected=.*toolchain/lib/libomp.dylib", out)))
+    expect_true(any(grepl("failed the compiler probe", out, fixed = TRUE)))
+})

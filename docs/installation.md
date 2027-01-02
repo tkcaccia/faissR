@@ -199,9 +199,11 @@ For a source build with CRAN R and its supported Xcode toolchain, the
 bundled FAISS build looks for the [OpenMP runtime supplied with
 R](https://mac.r-project.org/openmp/) in `R_HOME/lib`. If `R_HOME/include`
 lacks `omp.h`, it uses the included LLVM OpenMP 19.1.5 header. The
-installer compiles and loads a test before building FAISS. It never
-installs a runtime or changes the system. Use a compatible R toolchain
-and runtime together, especially when changing Xcode versions.
+installer runs a dynamically scheduled OpenMP loop before building FAISS.
+This checks whether the runtime supports the calls emitted by the current
+compiler. If R's runtime fails, it tries installed R toolchain, Homebrew
+and active environment prefixes. An explicit `LIBOMP_HOME` must pass
+the same test. The installer never installs or replaces a runtime.
 
 To select separate installations, set `FAISS_HOME` and `LIBOMP_HOME`,
 or use `INCLUDE_DIR` and `LIB_DIR` for FAISS:

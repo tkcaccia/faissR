@@ -20,8 +20,8 @@ faissr_source_mode() {
   fi
 }
 
-faissr_configure_openmp() {
-  faiss_omp_dir=$(mktemp -d "${TMPDIR:-/tmp}/faissR-openmp-XXXXXX")
+faissr_probe_openmp() {
+  faiss_omp_dir=$(mktemp -d "${TMPDIR:-/tmp}/faissR-openmp-XXXXXX") || return 1
   faiss_omp_log="$(pwd)/config.log"
   faiss_omp_makevars=Makevars
   faiss_omp_ext=so
@@ -35,7 +35,11 @@ faissr_configure_openmp() {
 #error OpenMP compilation is required for FAISS
 #endif
 extern "C" void faissr_openmp_probe(int* threads) {
-    *threads = omp_get_max_threads();
+    // Newer Clang emits a dispatch call absent from some older runtimes.
+    int sum = 0;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(2) reduction(+:sum)
+    for (int i = 1; i <= 4; ++i) sum += i;
+    *threads = sum == 10 ? omp_get_max_threads() : 0;
 }
 EOF
   faiss_openmp_flags=""
@@ -63,13 +67,72 @@ EOF
     fi
   done
   rm -rf "$faiss_omp_dir"
-  if [ "$faiss_omp_ok" != 1 ]; then
-    echo "OpenMP compilation/linkage failed with the active R toolchain." >&2
-    tail -n 80 "$faiss_omp_log" >&2
-    exit 1
-  fi
+  [ "$faiss_omp_ok" = 1 ] || return 1
   extra_cxxflags="${extra_cxxflags:-} $faiss_openmp_flags"
   echo "OpenMP compile/load check passed; extra flags: ${faiss_openmp_flags:-(R flags)}"
+}
+
+faissr_openmp_error() {
+  echo "OpenMP compilation/linkage failed with the active R toolchain." >&2
+  if [ -f config.log ]; then tail -n 80 config.log >&2; fi
+  exit 1
+}
+
+faissr_configure_openmp() {
+  faissr_probe_openmp || faissr_openmp_error
+}
+
+try_libomp_prefix() {
+  libomp_prefix=$1
+  if [ -n "$libomp_prefix" ] && [ -f "$libomp_prefix/include/omp.h" ]; then
+    if [ -d "$libomp_prefix/lib64" ]; then
+      candidate_libomp_libdir="$libomp_prefix/lib64"
+    else
+      candidate_libomp_libdir="$libomp_prefix/lib"
+    fi
+    candidate_libomp_file=""
+    if [ -f "$candidate_libomp_libdir/libomp.dylib" ]; then
+      candidate_libomp_file="$candidate_libomp_libdir/libomp.dylib"
+    elif [ -f "$candidate_libomp_libdir/libomp.so" ]; then
+      candidate_libomp_file="$candidate_libomp_libdir/libomp.so"
+    elif [ -f "$candidate_libomp_libdir/libomp.a" ]; then
+      candidate_libomp_file="$candidate_libomp_libdir/libomp.a"
+    fi
+    if [ -n "$candidate_libomp_file" ]; then
+      libomp_cppflags="-I$libomp_prefix/include"
+      libomp_libs="-Wl,-rpath,$candidate_libomp_libdir $candidate_libomp_file"
+      faissr_probe_openmp && return 0
+    fi
+  fi
+  return 1
+}
+
+faissr_macos_openmp() {
+  if [ -n "$libomp_home" ]; then
+    try_libomp_prefix "$libomp_home"
+    return $?
+  fi
+  if [ -f "$R_HOME/lib/libomp.dylib" ]; then
+    omp_include="$R_HOME/include"
+    if [ ! -f "$omp_include/omp.h" ]; then
+      omp_include="$(pwd)/src/vendor/llvm-openmp"
+    fi
+    libomp_cppflags="-I$omp_include"
+    libomp_libs="-Wl,-rpath,$R_HOME/lib $R_HOME/lib/libomp.dylib"
+    if faissr_probe_openmp; then
+      echo "Using R's macOS OpenMP runtime with headers in $omp_include."
+      return 0
+    fi
+    echo "R's OpenMP runtime failed the compiler probe. Checking installed alternatives."
+  fi
+  for omp_prefix in "$macos_recipe_prefix" /opt/homebrew/opt/libomp \
+      /usr/local/opt/libomp /opt/homebrew /usr/local "${CONDA_PREFIX:-}"; do
+    if try_libomp_prefix "$omp_prefix"; then
+      echo "Using the checked OpenMP runtime in $omp_prefix."
+      return 0
+    fi
+  done
+  return 1
 }
 
 faissr_probe_library() {

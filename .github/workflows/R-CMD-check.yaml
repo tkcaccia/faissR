@@ -125,7 +125,10 @@ jobs:
           echo "FAISS_HOME=/tmp/faiss" >> "$GITHUB_ENV"
           echo "FAISSR_FAISS_SOURCE=system" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/tmp/faiss/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Check R-provided macOS OpenMP without a custom prefix
+      - name: Provide an alternative runtime for Intel Xcode
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: test -f "$(brew --prefix libomp)/lib/libomp.dylib" || brew install libomp
+      - name: Check automatic macOS OpenMP selection without a custom prefix
         if: runner.os == 'macOS'
         run: |
           test -f "$(R RHOME)/lib/libomp.dylib"

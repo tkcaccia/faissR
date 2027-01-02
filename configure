@@ -145,31 +145,6 @@ if [ "$(uname -s 2>/dev/null || echo unknown)" = "Darwin" ]; then
   fi
 fi
 
-try_libomp_prefix() {
-  libomp_prefix=$1
-  if [ -n "$libomp_prefix" ] && [ -f "$libomp_prefix/include/omp.h" ]; then
-    if [ -d "$libomp_prefix/lib64" ]; then
-      candidate_libomp_libdir="$libomp_prefix/lib64"
-    else
-      candidate_libomp_libdir="$libomp_prefix/lib"
-    fi
-    candidate_libomp_file=""
-    if [ -f "$candidate_libomp_libdir/libomp.dylib" ]; then
-      candidate_libomp_file="$candidate_libomp_libdir/libomp.dylib"
-    elif [ -f "$candidate_libomp_libdir/libomp.so" ]; then
-      candidate_libomp_file="$candidate_libomp_libdir/libomp.so"
-    elif [ -f "$candidate_libomp_libdir/libomp.a" ]; then
-      candidate_libomp_file="$candidate_libomp_libdir/libomp.a"
-    fi
-    if [ -n "$candidate_libomp_file" ]; then
-      libomp_cppflags="-I$libomp_prefix/include"
-      libomp_libs="-Wl,-rpath,$candidate_libomp_libdir $candidate_libomp_file"
-      return 0
-    fi
-  fi
-  return 1
-}
-
 try_faiss_dirs() {
   faiss_include_dir=$1
   candidate_faiss_libdir=$2
@@ -277,42 +252,15 @@ if [ -z "$faiss_libs" ]; then
 fi
 
 if [ "$(uname -s 2>/dev/null || echo unknown)" = "Darwin" ]; then
-  if try_libomp_prefix "$libomp_home"; then
-    :
-  elif [ -f "$R_HOME/lib/libomp.dylib" ]; then
-    # CRAN R includes the runtime but can omit the development header.
-    omp_include="$R_HOME/include"
-    if [ ! -f "$omp_include/omp.h" ]; then
-      omp_include="$(pwd)/src/vendor/llvm-openmp"
-      echo "Using the bundled OpenMP header with R's macOS runtime."
-    fi
-    libomp_cppflags="-I$omp_include"
-    libomp_libs="-Wl,-rpath,$R_HOME/lib $R_HOME/lib/libomp.dylib"
-  elif try_libomp_prefix "$macos_recipe_prefix"; then
-    :
-  elif [ -n "${CONDA_PREFIX:-}" ] && try_libomp_prefix "$CONDA_PREFIX"; then
-    :
-  elif try_libomp_prefix /opt/homebrew/opt/libomp; then
-    :
-  elif try_libomp_prefix /usr/local/opt/libomp; then
-    :
-  elif try_libomp_prefix /opt/homebrew; then
-    :
-  elif try_libomp_prefix /usr/local; then
-    :
-  fi
-
-  if [ -z "$libomp_cppflags" ] || [ -z "$libomp_libs" ]; then
-    echo "No usable macOS OpenMP runtime and header were found." >&2
-    echo "Use the OpenMP runtime supplied with the R-macos recipe/toolchain, or set" >&2
-    echo "LIBOMP_HOME to a prefix containing include/omp.h and lib/libomp.*." >&2
-    exit 1
-  fi
-
   extra_cxxflags="$extra_cxxflags -Xpreprocessor -fopenmp"
+  if ! faissr_macos_openmp; then
+    echo "No compatible macOS OpenMP runtime and header were found." >&2
+    echo "Use Xcode compatible with R or point LIBOMP_HOME at a compatible prefix." >&2
+    faissr_openmp_error
+  fi
+else
+  faissr_configure_openmp
 fi
-
-faissr_configure_openmp
 
 if [ "$faiss_bundled" = 0 ] && ! faissr_probe_library; then
   if [ "$faiss_source_mode" = system ] || \
