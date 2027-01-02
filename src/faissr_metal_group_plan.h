@@ -25,7 +25,6 @@ struct MetalCagraGroupRequest {
   // Use the same shape-based degree policy as the builder.
   std::uint32_t small_degree, large_degree;
   std::uint64_t degree_change_rows, max_group_rows = kMetalCagraRowLimit;
-  std::uint32_t tile_limit = kTiledMaxRows;
 };
 
 struct MetalCagraGroupPlan {
@@ -67,7 +66,7 @@ inline MetalCagraGroupPhase metal_group_phase(
     const MetalCagraGroupRequest& request, std::uint64_t rows) {
   const auto degree = metal_group_degree(request, rows);
   const auto build = metal_tiled_capacity(rows, request.columns, degree,
-    request.available_bytes, request.max_buffer_bytes, request.tile_limit);
+    request.available_bytes, request.max_buffer_bytes);
   if (!build.tile_rows) return {};
 
   constexpr auto batch = kMetalCagraQueryRows;
@@ -125,7 +124,7 @@ inline MetalCagraGroupPlan metal_cagra_group_plan(
       request.degree_change_rows == 0) return {};
   const auto full = metal_tiled_capacity(request.rows, request.columns,
     metal_group_degree(request, request.rows), request.available_bytes,
-    request.max_buffer_bytes, request.tile_limit);
+    request.max_buffer_bytes);
   if (full.tile_rows) {
     return {MetalCagraPlanKind::full_reference, request.rows, 1,
       8 * request.rows * request.k, full.bytes, 0, full.bytes};

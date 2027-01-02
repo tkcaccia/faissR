@@ -1,12 +1,11 @@
 test_that("Metal CAGRA merges overlapping tiles before a full-reference search", {
     skip_if_not(faissR:::nn_metal_available_cpp(), "Metal is required")
-    previous <- options(faissR.metal_cagra_tiled = TRUE,
-        faissR.metal_cagra_tile_rows = 4096L,
+    previous <- options(faissR.metal_cagra_nn_descent = NULL,
         faissR.metal_cagra_search_profile = NULL)
     on.exit(options(previous), add = TRUE)
 
     set.seed(83L)
-    n <- 8192L
+    n <- 65536L
     k <- 30L
     p <- 17L
     x <- matrix(rnorm(n * p), n, p)
@@ -17,28 +16,29 @@ test_that("Metal CAGRA merges overlapping tiles before a full-reference search",
     x <- matrix(readBin(path, "numeric", n * p, size = 4L,
         endian = "little"), nrow = n, byrow = TRUE)
     source <- list(format = "f32", path = path, nrow = n, ncol = p)
-    cap <- 512 * 1024^2
+    cap <- 296 * 1024^2
 
     build <- function(limit) faissR:::file_metal_cagra_build_cpp(source, k, limit, .99)
-    expect_error_independent <- tryCatch(build(1), error = identity)
-    if (inherits(expect_error_independent, "error") &&
-        grepl("requires an Apple8|requires macOS", conditionMessage(expect_error_independent))) {
-        skip(conditionMessage(expect_error_independent))
-    }
-    expect_s3_class(expect_error_independent, "error")
-    expect_match(conditionMessage(expect_error_independent), "memory budget")
-    options(faissR.metal_cagra_tiled = NULL)
+    expect_error(build(1), "memory budget")
+    # Probe a small view with ample space first. An eligible device must
+    # then split the full input into tiles under the tighter memory cap.
+    view <- list(format = "view", source = source, first = 1L, nrow = 8192L)
+    probe <- faissR:::file_metal_cagra_build_cpp(view, k, 512 * 1024^2, .99)
+    faissR:::file_metal_cagra_release_cpp(probe$pointer)
+    skip_if(identical(probe$params$builder, "metal_ivf"),
+        "This device did not admit tiled Metal CAGRA")
     index <- build(cap)
     on.exit(faissR:::file_metal_cagra_release_cpp(index$pointer), add = TRUE)
     expect_identical(index$params$builder, "metal_nn_descent_overlapping_tiles")
     expect_identical(index$params$global_graph_merge, "in_place_exact_float32")
     expect_gt(index$params$tile_count, 1)
     expect_gte(index$params$tile_memberships, 2 * n)
-    expect_lte(index$params$tile_max_rows, 4096)
+    expect_lt(index$params$tile_rows_limit, n)
+    expect_lte(index$params$tile_max_rows, index$params$tile_rows_limit)
     expect_lte(index$device_bytes_estimate, cap)
     expect_lte(index$observed_metal_owned_buffer_peak_bytes, index$device_bytes_estimate)
 
-    rows <- seq(1L, n, by = 103L)
+    rows <- as.integer(seq(1L, n, length.out = 80L))
     overlap <- vapply(rows, function(i) {
         result <- faissR:::file_metal_cagra_search_cpp(index$pointer, i, 1L)
         ids <- as.integer(result$indices)

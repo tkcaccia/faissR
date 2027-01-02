@@ -13,8 +13,7 @@ constexpr std::uint64_t gib = 1024ULL * 1024 * 1024;
 constexpr std::uint64_t mib = 1024ULL * 1024;
 
 MetalTiledCapacity old_tiled_capacity(std::uint32_t rows, std::uint32_t cols,
-    std::uint32_t degree, double cap, double array_limit,
-    std::uint32_t tile_limit) {
+    std::uint32_t degree, double cap, double array_limit) {
   const auto points = 4.0 * rows * cols;
   const auto initial = 8.0 * rows * degree;
   const auto final = 4.0 * rows * degree;
@@ -28,7 +27,7 @@ MetalTiledCapacity old_tiled_capacity(std::uint32_t rows, std::uint32_t cols,
     initial + final, 2 * final + 4.0 * rows, final + reserve});
   if (cap < other || points > array_limit || initial > array_limit ||
       cap < base + 4096 * row_bytes) return {};
-  const auto tile_rows = std::min({double(rows), double(tile_limit),
+  const auto tile_rows = std::min({double(rows), 4000000.0,
     std::floor((cap - base) / row_bytes),
     std::floor(array_limit / std::max(proposal, 4 * merge))});
   if (tile_rows < 4096) return {};
@@ -67,7 +66,27 @@ std::uint64_t brute_group_count(const MetalCagraGroupRequest& req) {
   return 0;
 }
 
+void verify_tile_boundaries() {
+  // Same input and working-set budget as the automatic Metal merge test.
+  constexpr std::uint64_t rows = 65536;
+  const auto plan = metal_tiled_capacity(rows, 17, 64, 296 * mib, gib);
+  assert(plan.tile_rows >= kTiledMinRows && plan.tile_rows < rows);
+  assert(plan.bytes <= 296 * mib);
+  const auto full = metal_tiled_capacity(rows, 17, 64, gib, gib);
+  assert(full.tile_rows == rows);
+  assert(metal_tiled_capacity(rows, 17, 64, full.bytes, gib).tile_rows == rows);
+  assert(metal_tiled_capacity(rows, 17, 64, full.bytes - 1, gib).tile_rows ==
+         rows - 1);
+
+  // The proposal buffer needs 1024 bytes per tile row at degree 64.
+  assert(metal_tiled_capacity(6400, 17, 64, gib, 4 * mib).tile_rows == 4096);
+  assert(!metal_tiled_capacity(6400, 17, 64, gib, 4 * mib - 1).tile_rows);
+  assert(metal_tiled_capacity(5000000, 17, 64, 32 * gib, 8 * gib).tile_rows ==
+         4000000);
+}
+
 int main() {
+  verify_tile_boundaries();
   const MetalCagraGroupRequest big{50000000, 96, 30, 28 * gib, 16 * gib,
     64, 48, 5000000};
   const auto greedy = metal_cagra_group_plan(big);
@@ -154,17 +173,16 @@ int main() {
     const auto degree = std::uint32_t(1 + random() % 64);
     const auto budget = 1 + random() % 32 * gib + random();
     const auto buffer = 1 + random() % 16 * gib + random();
-    const auto tiles = std::uint32_t(4096 + random() % 3995905);
     const auto current = metal_tiled_capacity(rows, cols, degree, budget,
-                                             buffer, tiles);
+                                             buffer);
     const auto old = old_tiled_capacity(rows, cols, degree,
-      static_cast<double>(budget), static_cast<double>(buffer), tiles);
+      static_cast<double>(budget), static_cast<double>(buffer));
     assert(current.tile_rows == old.tile_rows && current.bytes == old.bytes);
     ++legacy_comparisons;
 
     const MetalCagraGroupRequest sample{25000 + random() % 100000, cols, 30,
       185 * mib + random() % (105 * mib), 128 * mib, 64, 16,
-      4096 + random() % 20000, 4096 + random() % 25000, 4096};
+      4096 + random() % 20000, 4096 + random() % 25000};
     const auto choice = metal_cagra_group_plan(sample);
     if (choice.kind == MetalCagraPlanKind::full_reference) continue;
     assert(brute_group_count(sample) == choice.groups);

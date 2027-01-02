@@ -109,6 +109,9 @@ jobs:
               -o "$RUNNER_TEMP/cagra-${case}"
             "$RUNNER_TEMP/cagra-${case}"
           done
+          g++ -std=c++20 -O2 -Wall -Wextra tests/native/metal-group-plan.cpp \
+            -o "$RUNNER_TEMP/metal-group-plan"
+          "$RUNNER_TEMP/metal-group-plan"
       - name: Build FAISS 1.14.3 on Linux
         if: runner.os == 'Linux'
         run: |

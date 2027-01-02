@@ -5,27 +5,9 @@
 #include "faissr_metal_tiled_kernels.h"
 
 using faissr_metal::kTiledJoinWidth;
-using faissr_metal::kTiledMaxRows;
-using faissr_metal::kTiledMinRows;
 using faissr_metal::kTiledSortWidth;
 
 constexpr std::uint32_t kTiledDispatchRows = 65536;
-
-bool metal_cagra_tiled_enabled(bool file_backed = false) {
-  SEXP option = Rf_GetOption1(Rf_install("faissR.metal_cagra_tiled"));
-  return Rf_isNull(option) ? file_backed : Rf_asLogical(option) == TRUE;
-}
-
-std::uint32_t metal_cagra_tiled_row_limit() {
-  SEXP option = Rf_GetOption1(Rf_install("faissR.metal_cagra_tile_rows"));
-  if (Rf_isNull(option)) return kTiledMaxRows;
-  const double rows = Rf_asReal(option);
-  if (!std::isfinite(rows) || rows != std::floor(rows) ||
-      rows < kTiledMinRows || rows > kTiledMaxRows) {
-    Rcpp::stop("Metal CAGRA tile size must be an integer between 4096 and 4000000");
-  }
-  return static_cast<std::uint32_t>(rows);
-}
 
 struct MetalTiledPlan {
   std::uint32_t tile_rows;
@@ -33,38 +15,25 @@ struct MetalTiledPlan {
 };
 
 MetalTiledPlan metal_cagra_tiled_plan(id<MTLDevice> device, std::uint32_t rows,
-    std::uint32_t columns, std::uint32_t degree, double limit,
-    bool required) {
-  const auto unavailable = [required](const char* reason) {
-    if (required) Rcpp::stop("%s", reason);
-    return MetalTiledPlan{};
-  };
-  if (device == nil) return unavailable("Tiled Metal CAGRA needs a Metal GPU");
+    std::uint32_t columns, std::uint32_t degree, double limit) {
+  if (device == nil) return {};
 #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 130000
   if (@available(macOS 13.0, *)) {
-    if (![device supportsFamily:MTLGPUFamilyApple8])
-      return unavailable("Tiled Metal CAGRA requires an Apple8 or newer GPU");
+    if (![device supportsFamily:MTLGPUFamilyApple8]) return {};
   } else
 #endif
   {
-    return unavailable("Tiled Metal CAGRA requires macOS 13 or newer");
+    return {};
   }
-  if (rows < kTiledMinRows || columns > 128 || degree == 0 || degree > 64)
-    return unavailable("Tiled Metal CAGRA requires at least 4096 rows "
-                       "and at most 128 features");
 
   const auto capped = std::min(limit, static_cast<double>([device recommendedMaxWorkingSetSize])) -
     metal_current_allocated_bytes(device);
-  if (!std::isfinite(capped) || capped < 0.0)
-    return unavailable("Tiled Metal CAGRA has no unified memory budget");
+  if (!std::isfinite(capped) || capped < 0.0) return {};
   // All supported shapes need far less than 2^53 bytes.
   const auto budget = static_cast<std::uint64_t>(
     std::min(capped, 9007199254740991.0));
   const auto plan = faissr_metal::metal_tiled_capacity(rows, columns, degree,
-    budget, [device maxBufferLength], metal_cagra_tiled_row_limit());
-  if (!plan.tile_rows)
-    return unavailable("Tiled Metal CAGRA exceeds the unified memory "
-                       "budget or buffer limit");
+    budget, [device maxBufferLength]);
   return {plan.tile_rows, static_cast<double>(plan.bytes)};
 }
 

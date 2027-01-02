@@ -2784,7 +2784,7 @@ Rcpp::List faissr_metal_knn_float_impl(
     const std::string& metric_name, double target,
     std::chrono::steady_clock::time_point t0,
     const std::function<void(float*)>& read_file = {},
-    MetalTiledPlan file_plan = {}) {
+    MetalTiledPlan tiled = {}) {
   using Clock = std::chrono::steady_clock;
   const faissr_metal::KnnMetric metric = faissr_metal::parse_knn_metric(metric_name);
   std::vector<float>& data = input.values;
@@ -2863,12 +2863,6 @@ Rcpp::List faissr_metal_knn_float_impl(
       metal_current_allocated_bytes(device);
 
     const auto load_start = Clock::now();
-    MetalTiledPlan tiled = file_plan;
-    if (cagra && !read_file && metal_cagra_tiled_enabled()) {
-      tiled = metal_cagra_tiled_plan(device, n, p,
-        faissr_metal::cagra_graph_degree(n, p, k, target, true),
-        std::numeric_limits<double>::infinity(), true);
-    }
     const bool tiled_build = tiled.tile_rows != 0;
     const auto nnd = tiled_build ? MetalNndProfile{4, 16,
       target == 0.90 ? 8u : target == 0.95 ? 12u : 16u} :
@@ -3458,7 +3452,7 @@ bool faissr_metal_file_capacity(double bytes) {
 }
 
 bool faissr_metal_cagra_uses_nn_descent(double target) {
-  return metal_cagra_tiled_enabled() || metal_nnd_profile(target).seed_passes > 0;
+  return metal_nnd_profile(target).seed_passes > 0;
 }
 
 double faissr_metal_cagra_workspace(int rows, int columns, int qdim,
@@ -3469,25 +3463,24 @@ double faissr_metal_cagra_workspace(int rows, int columns, int qdim,
 }
 
 static MetalTiledPlan metal_cagra_file_plan(int rows, int columns, int k,
-    double target, double limit, bool required) {
-  if (!metal_cagra_tiled_enabled(true) ||
-      !faissr_metal::cagra_shape_supported(rows, columns, k)) return {};
+    double target, double limit) {
+  if (!faissr_metal::cagra_shape_supported(rows, columns, k)) return {};
   @autoreleasepool {
     id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
     const auto degree = faissr_metal::cagra_graph_degree(
       rows, columns, k, target, true);
-    return metal_cagra_tiled_plan(device, rows, columns, degree, limit, required);
+    return metal_cagra_tiled_plan(device, rows, columns, degree, limit);
   }
 }
 
 double faissr_metal_file_tiled_workspace(int rows, int columns, int k,
                                         double target, double limit) {
-  return metal_cagra_file_plan(rows, columns, k, target, limit, false).bytes;
+  return metal_cagra_file_plan(rows, columns, k, target, limit).bytes;
 }
 
 Rcpp::List faissr_metal_file_cagra_group_resources(int rows, int columns,
     int k, double target, double limit) {
-  if (!std::isfinite(limit) || !metal_cagra_tiled_enabled(true) ||
+  if (!std::isfinite(limit) ||
       !faissr_metal::cagra_shape_supported(rows, columns, k)) {
     return Rcpp::List::create();
   }
@@ -3500,7 +3493,7 @@ Rcpp::List faissr_metal_file_cagra_group_resources(int rows, int columns,
     const auto large_degree = faissr_metal::cagra_graph_degree(
       degree_change, columns, k, target, true);
     if (!metal_cagra_tiled_plan(device, minimum, columns, small_degree,
-                               limit, false).tile_rows) {
+                               limit).tile_rows) {
       return Rcpp::List::create();
     }
     const double available = std::min(limit,
@@ -3511,8 +3504,7 @@ Rcpp::List faissr_metal_file_cagra_group_resources(int rows, int columns,
       static_cast<std::uint64_t>(rows), static_cast<std::uint32_t>(columns),
       static_cast<std::uint32_t>(k), static_cast<std::uint64_t>(available),
       static_cast<std::uint64_t>([device maxBufferLength]),
-      small_degree, large_degree, degree_change, faissr_metal::kMetalCagraRowLimit,
-      metal_cagra_tiled_row_limit()});
+      small_degree, large_degree, degree_change});
     if (plan.kind != faissr_metal::MetalCagraPlanKind::grouped) {
       return Rcpp::List::create();
     }
@@ -3547,8 +3539,7 @@ Rcpp::List faissr_metal_file_cagra_build_impl(int rows, int columns, int k,
     kMetalSimdGroups * shortlist * sizeof(int);
   const double estimate = faissr_metal_cagra_workspace(
     rows, columns, qdim, shortlist_bytes, degree, nn_descent);
-  const auto tiled = metal_cagra_file_plan(rows, columns, k, target,
-    limit, metal_cagra_tiled_enabled());
+  const auto tiled = metal_cagra_file_plan(rows, columns, k, target, limit);
   if (!std::isfinite(limit) || limit <= 0 ||
       (!tiled.tile_rows &&
        (estimate > limit || !faissr_metal_file_capacity(estimate)))) {

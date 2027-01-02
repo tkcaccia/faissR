@@ -24,7 +24,7 @@ struct MetalTiledCapacity {
 
 inline MetalTiledCapacity metal_tiled_capacity(std::uint64_t rows,
     std::uint32_t columns, std::uint32_t degree, std::uint64_t budget,
-    std::uint64_t max_buffer, std::uint32_t tile_limit = kTiledMaxRows) {
+    std::uint64_t max_buffer) {
   if (rows < kTiledMinRows || rows > kMetalCagraRowLimit ||
       columns == 0 || columns > 128 || degree == 0 || degree > 64) return {};
 
@@ -45,7 +45,7 @@ inline MetalTiledCapacity metal_tiled_capacity(std::uint64_t rows,
       budget < base + kTiledMinRows * tile_row_bytes) return {};
 
   const auto largest_tile_buffer_row = std::max(proposal, 4 * merge_rows);
-  const auto tile_rows = std::min({rows, std::uint64_t(tile_limit),
+  const auto tile_rows = std::min({rows, std::uint64_t(kTiledMaxRows),
     std::uint64_t((budget - base) / tile_row_bytes),
     std::uint64_t(max_buffer / largest_tile_buffer_row)});
   if (tile_rows < kTiledMinRows) return {};
