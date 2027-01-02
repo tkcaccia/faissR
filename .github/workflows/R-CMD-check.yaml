@@ -137,8 +137,17 @@ jobs:
       - name: Check and install the shared source archive
         run: |
           Rscript .github/scripts/limit-check-threads.R --check
-          Rscript -e 'x <- rcmdcheck::rcmdcheck(path=commandArgs(TRUE)[[1]], args="--as-cran", error_on="warning"); stopifnot(!any(grepl("CPU.*elapsed", x$notes)))' "$FAISSR_ARCHIVE"
+          Rscript -e 'x <- rcmdcheck::rcmdcheck(path=commandArgs(TRUE)[[1]], args="--as-cran", check_dir=file.path(Sys.getenv("RUNNER_TEMP"), "faissr-check"), error_on="warning"); stopifnot(!any(grepl("CPU.*elapsed", x$notes)))' "$FAISSR_ARCHIVE"
           R CMD INSTALL "$FAISSR_ARCHIVE"
+      - name: Show installation diagnostics after a failed check
+        if: failure()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/faissr-check/faissR.Rcheck/00install.out"
+          if [[ -f "$log" ]]; then
+            grep -iE 'error:|fatal:|undefined symbols|linker command failed|unable to load|not found' "$log" | head -n 20 | cut -c1-500 || true
+            tail -n 60 "$log" | cut -c1-500
+          fi
       - name: Functional smoke and compact replication
         run: |
           Rscript -e 'library(faissR); stopifnot(faiss_available()); x <- matrix(rnorm(240), 40); z <- nn(x, k=3, method="exact", backend="cpu", n_threads=1); stopifnot(identical(dim(z$indices), c(40L, 3L)))'
